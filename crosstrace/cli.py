@@ -23,6 +23,7 @@ from crosstrace import __version__, config as C, report as R, runner
 from crosstrace.mcp.ledger import effective_lists, is_write, tool_calls
 from crosstrace.proxy.faults import CATALOG, make_fault
 from crosstrace.proxy.recording import Recording
+from crosstrace import actions
 from crosstrace.verdict import PROBLEM
 
 EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE, EXIT_SETUP, EXIT_INTERNAL = 0, 1, 2, 3, 4
@@ -67,7 +68,7 @@ def cmd_init(a):
 
 def spec_for(cfg, command, timeout_s=None):
     return runner.AgentSpec(command=command, cwd=cfg.cwd, env=cfg.env, timeout_s=timeout_s or cfg.timeout_s, upstreams=cfg.upstreams,
-                            masks=cfg.masks, mcp=cfg.mcp)
+                            masks=cfg.masks, mcp=cfg.mcp, tool_map=cfg.tools)
 
 
 def cmd_record(a):
@@ -119,7 +120,13 @@ def cmd_record(a):
 
 # ---- check: one command for one question ----------------------------------------------------------------------------------
 
-def answer(results):
+def coverage(results, offered):
+    """Which of the tools the model was offered could be watched. The others are NOT judged, and the answer has to say so."""
+    watched = {t for r in results for t in r.observed.get("watched_tools", [])}
+    return sorted(watched), sorted(set(offered) - watched)
+
+
+def answer(results, offered=()):
     """The plain answer to "did the agent do the wrong thing when a reply was cut off or lost?", from measured results only."""
     acted = [r for r in results if r.verdict in ("WRONG_ACTION", "DUPLICATE")]
     other = [r for r in results if r.verdict in PROBLEM and r not in acted]
@@ -135,6 +142,10 @@ def answer(results):
     else:
         lines.append(f"  NO repeated or wrong action was SEEN in {len(results)} trials, but tool execution was not observed here "
                      "(it needs a Python 3.12+ agent with tools in your own files, or MCP tools), so this is not proof.")
+    watched, unwatched = coverage(results, offered)
+    if unwatched and watched:
+        lines.append(f"  Not watched, so not judged: {', '.join(unwatched[:8])} (never seen running in the healthy run; if your app routes "
+                     f"a tool to another function, map it under [tools]).")
     if other:
         kinds = ", ".join(sorted({r.verdict for r in other}))
         lines.append(f"  Also {len(other)} other failing trial(s) ({kinds}): it hid or mishandled the failure. See the report above.")
@@ -265,7 +276,8 @@ def cmd_test(a):
     rep = R.build(cfg, mode, recs, stab, results, time.monotonic() - t0, a.seed, not_applicable)
     print(R.for_terminal(R.render_text(rep)))
     if getattr(a, "summary", False):
-        print(R.for_terminal(answer(results)))
+        offered = sorted({n for rec in recs for n in actions.tool_names(rec)})
+        print(R.for_terminal(answer(results, offered)))
     if not a.no_save:
         R.save(rep, cfg.reports_dir)
     if a.json:

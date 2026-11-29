@@ -31,7 +31,10 @@ def _install():
     log, names = os.environ.get("CROSSTRACE_ACTIONS"), os.environ.get("CROSSTRACE_TOOLS")
     if not log or not names or not hasattr(sys, "monitoring"):
         return
-    names = set(json.loads(names))
+    names = json.loads(names)                       # {function name or qualified name ("Shop.refund"): the tool it implements}
+
+    def tool_of(code):
+        return names.get(code.co_qualname) or names.get(code.co_name)
     import sysconfig
     library = tuple({os.path.normcase(os.path.abspath(p)) for k, p in sysconfig.get_paths().items() if k in ("stdlib", "platstdlib") and p})
     mon = sys.monitoring
@@ -56,7 +59,7 @@ def _install():
         stack = [code]
         while stack:
             c = stack.pop()
-            if c.co_name in names:
+            if tool_of(c):
                 mon.set_local_events(tool_id, c, event)
             stack.extend(k for k in c.co_consts if type(k) is type(c))
 
@@ -85,7 +88,8 @@ def _install():
             except Exception:                                                   # noqa: BLE001
                 pass
             return mon.DISABLE
-        if code.co_name not in names or not users_own(code.co_filename):
+        tool = tool_of(code)
+        if not tool or not users_own(code.co_filename):
             return mon.DISABLE
         try:
             frame = sys._getframe(1)
@@ -97,7 +101,7 @@ def _install():
                     value = frame.f_locals.get(name)
                     text = json.dumps(value, sort_keys=True, default=repr)
                     args[name] = value if len(text) <= 300 else text[:297] + "..."
-            write({"tool": code.co_name, "args": json.dumps(args, sort_keys=True, default=repr)})
+            write({"tool": tool, "args": json.dumps(args, sort_keys=True, default=repr)})
         except Exception:                                                       # noqa: BLE001 - observing must never break the agent
             pass
 

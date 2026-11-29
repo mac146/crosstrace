@@ -61,6 +61,11 @@ allow = []
 # [faults.stream_stall]    # fault parameters, see: crosstrace faults
 # stall_s = 90
 
+# For Python agents CrossTrace records which tool code really runs. It looks for a function named like each tool; if your app routes a
+# tool to another function, say so (tools without a running function are reported as not observed, never as safe):
+# [tools]
+# send_reply = "handle_send_reply"            # or "Mailer.send", or a list
+
 # MCP tools: launch your MCP server as ["crosstrace", "mcp-wrap", "--", <its usual command>] (see docs/cli.md).
 # CrossTrace guesses which tools write (send, submit, pay, delete, click, ...); list the ones it gets wrong.
 # [mcp]
@@ -110,6 +115,7 @@ class Config:
     modes: dict
     fault_params: dict
     mcp: dict = field(default_factory=dict)          # {"writes": [...], "reads": [...]}: tool names that override the write heuristic
+    tools: dict = field(default_factory=dict)        # {tool name: function name or [names]} for the execution probe
     sdk: str = None                                  # the SDK family the fix advice is written for; None: read from the User-Agent
     continuation: bool = True                        # answer requests that match nothing after a fault, so the run reaches its real end
 
@@ -142,6 +148,15 @@ def _http_servers(value):
     if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.startswith(("http://", "https://"))
                                               for k, v in value.items()):
         raise ConfigError("[mcp.http]: name = \"https://host/path\" for each remote MCP server")
+    return dict(value)
+
+
+def _tool_map(value):
+    """[tools]: the function that implements a tool, when its name differs from the tool's."""
+    value = value or {}
+    ok = lambda v: isinstance(v, str) and v or isinstance(v, list) and v and all(isinstance(x, str) and x for x in v)
+    if not isinstance(value, dict) or not all(ok(v) for v in value.values()):
+        raise ConfigError('[tools]: tool_name = "function_name" (or "Class.method", or a list of them)')
     return dict(value)
 
 
@@ -187,7 +202,7 @@ def load(path=None):
 
 
 def parse(d, root):
-    _check_keys("crosstrace.toml", d, {"agent", "record", "replay", "test", "modes", "faults", "mcp"})
+    _check_keys("crosstrace.toml", d, {"agent", "record", "replay", "test", "modes", "faults", "mcp", "tools"})
     mcp = d.get("mcp") or {}
     _check_keys("[mcp]", mcp, {"writes", "reads", "http", "real"})
     for key in ("writes", "reads"):
@@ -246,7 +261,7 @@ def parse(d, root):
                   cwd=os.path.join(root, agent.get("cwd", ".")), env={k: str(v) for k, v in (agent.get("env") or {}).items()},
                   runs=max(1, int(rec.get("runs", 1))), upstreams=dict(upstreams), masks=list(rep.get("masks", [])), allow=allow,
                   trial_timeout_s=test.get("trial_timeout_s"), modes=modes, fault_params=fault_params,
-                  mcp={"writes": list(mcp.get("writes", [])), "reads": list(mcp.get("reads", [])), "http": _http_servers(mcp.get("http")), "real": bool(mcp.get("real", False))}, continuation=bool(test.get("continue", True)), sdk=_sdk(agent.get("sdk")))
+                  mcp={"writes": list(mcp.get("writes", [])), "reads": list(mcp.get("reads", [])), "http": _http_servers(mcp.get("http")), "real": bool(mcp.get("real", False))}, continuation=bool(test.get("continue", True)), sdk=_sdk(agent.get("sdk")), tools=_tool_map(d.get("tools")))
 
 
 def template(command):

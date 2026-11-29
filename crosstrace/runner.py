@@ -37,6 +37,7 @@ class AgentSpec:
     upstreams: dict = field(default_factory=dict)   # record mode: provider -> base URL (default: the real providers)
     masks: list = field(default_factory=list)
     mcp: dict = field(default_factory=dict)         # {"writes": [tool names], "reads": [tool names]}: overrides for the write heuristic
+    tool_map: dict = field(default_factory=dict)    # {tool name: function name(s)} when an app routes a tool to another function
 
     def environ(self, base_url, replay, mcp_control=None):
         env = {k: v for k, v in os.environ.items() if k not in STRIP_ENV}
@@ -288,10 +289,11 @@ _BASELINES, _BASELINE_LOCK = {}, threading.Lock()
 
 def healthy_actions(spec, recording):
     """What the tools do in a healthy replay, measured twice (once per command and recording). None: execution cannot be observed."""
-    tools = actions.tool_names(recording)
-    if not tools:
+    names = actions.tool_names(recording)
+    if not names:
         return None
-    key = (id(recording), tuple(spec.command), spec.cwd)
+    tools = actions.watch_list(names, spec.tool_map)
+    key = (id(recording), tuple(spec.command), spec.cwd, tuple(sorted(tools.items())))
     with _BASELINE_LOCK:
         if key not in _BASELINES:
             runs = []
@@ -312,7 +314,7 @@ def trial(spec, recording, fault, at, heal_after=1, path=0, timeout_s=None, cont
     healthy = recording.meta.get("stdout", "")
     live = {"live_keys": live_keys, "upstreams": spec.upstreams, "continuation_cap": live_max_calls} if live_keys else {}
     baseline = healthy_actions(spec, recording)
-    tools = actions.tool_names(recording) if baseline else None
+    tools = actions.watch_list(actions.tool_names(recording), spec.tool_map) if baseline else None
     with ProxyThread(mode="replay", recording=recording, faults=plan, masks=spec.masks, continuation=continuation, **live) as p, \
             McpRun(spec, "replay", calls) as m:
         def watch():

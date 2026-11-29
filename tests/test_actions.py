@@ -93,3 +93,37 @@ def test_a_tool_with_changing_arguments_is_left_out_of_the_comparison():
     b = [row("stamp", at=2), row("get_order", order_id=42)]
     assert actions.baseline(a, b) == [row("get_order", order_id=42)]
     assert actions.baseline(a, None) is None
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="sys.monitoring needs Python 3.12")
+def test_a_tool_routed_to_another_function_is_seen_once_it_is_mapped(tmp_path):
+    code = ("class Mailer:\n    def deliver(self, body): return 1\ndef handle_refund(order_id): return 1\n"
+            "def deliver(body): return 2\nMailer().deliver('hi'); handle_refund(7); deliver('not a tool')\n")
+    names = ["send_reply", "refund"]
+    assert run_probe(code, names, tmp_path / "a" if (tmp_path / "a").mkdir() is None else tmp_path) == []      # unmapped: nothing seen
+    watch = actions.watch_list(names, {"send_reply": "Mailer.deliver", "refund": ["handle_refund"]})
+    (tmp_path / "b").mkdir()
+    assert run_probe(code, watch, tmp_path / "b") == [("send_reply", '{"body": "hi"}'), ("refund", '{"order_id": 7}')]
+
+
+def test_the_watch_list_keeps_unmapped_tools_under_their_own_name():
+    assert actions.watch_list(["a", "b"], {"b": "do_b", "zzz": "unused"}) == {"a": "a", "do_b": "b"}
+
+
+def test_the_tools_table_is_read_and_checked():
+    from crosstrace import config as C
+    base = {"agent": {"command": ["python", "a.py"]}}
+    assert C.parse({**base, "tools": {"send": "Mailer.send"}}, ".").tools == {"send": "Mailer.send"}
+    assert C.parse(base, ".").tools == {}
+    for bad in ({"send": 3}, {"send": []}, {"send": ""}):
+        with pytest.raises(C.ConfigError):
+            C.parse({**base, "tools": bad}, ".")
+
+
+def test_the_answer_names_the_tools_it_could_not_watch():
+    from crosstrace.cli import answer
+    r = result("RECOVERED", "none")
+    r.observed.update(ran=[], watched_tools=["get_order"])
+    text = answer([r], ["get_order", "send_reply"])
+    assert "Not watched, so not judged: send_reply" in text
+

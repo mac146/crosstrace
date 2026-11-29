@@ -26,11 +26,23 @@ def tool_names(recording):
     return sorted(names)
 
 
-def probe_env(env, names, log):
-    """The agent's environment with the probe switched on."""
+def watch_list(names, mapping=None):
+    """{function: tool} for the probe. By default a tool is implemented by a function of the same name; `[tools]` in crosstrace.toml says
+    otherwise for apps that route a tool name to another function (value: a function name or a qualified name such as "Shop.refund")."""
+    mapping = mapping or {}
+    out = {n: n for n in names if n not in mapping}
+    for tool in names:
+        if tool in mapping:
+            for function in [mapping[tool]] if isinstance(mapping[tool], str) else mapping[tool]:
+                out[function] = tool
+    return out
+
+
+def probe_env(env, watch, log):
+    """The agent's environment with the probe switched on. `watch`: {function: tool}, or a list of names that are both."""
     old = env.get("PYTHONPATH")
     return {**env, "PYTHONPATH": PROBE_DIR + (os.pathsep + old if old else ""), "CROSSTRACE_ACTIONS": log,
-            "CROSSTRACE_TOOLS": json.dumps(list(names))}
+            "CROSSTRACE_TOOLS": json.dumps(watch if isinstance(watch, dict) else {n: n for n in watch})}
 
 
 def read(log):
@@ -76,6 +88,7 @@ def judge(res, healthy, got, writes=(), reads=(), idempotent=()):
     if healthy is None or got is None or res.verdict in ("N/A", "NOT_REACHED", "REPLAY_UNSTABLE"):
         return res
     watched = {t for t, _ in healthy}
+    res.observed["watched_tools"] = sorted(watched)
     if not watched:
         return res
     before, after = Counter(healthy), Counter(x for x in got if x[0] in watched)
