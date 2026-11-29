@@ -13,6 +13,7 @@ It must never import crosstrace and never break the agent: every failure is sile
 import json
 import os
 import sys
+import time
 
 
 def _chain():
@@ -101,7 +102,7 @@ def _install():
                     value = frame.f_locals.get(name)
                     text = json.dumps(value, sort_keys=True, default=repr)
                     args[name] = value if len(text) <= 300 else text[:297] + "..."
-            write({"tool": tool, "args": json.dumps(args, sort_keys=True, default=repr)})
+            write({"tool": tool, "args": json.dumps(args, sort_keys=True, default=repr), "t": time.time()})
         except Exception:                                                       # noqa: BLE001 - observing must never break the agent
             pass
 

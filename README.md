@@ -54,6 +54,9 @@ offered, in your own files only, using Python's `sys.monitoring`.
 
 - It compares each fault trial with two healthy replays. A tool that ran with values the healthy run never used is `WRONG_ACTION`; a
   write that ran more often is `DUPLICATE`.
+- It blames the agent only for what ran before CrossTrace had to answer with a stand-in reply (the next healthy one, for a request that
+  was never recorded). Later runs may have been asked for by that reply, so they are listed in the report and not judged. With `--live`
+  the real model replies, and everything counts. The same rule covers repeated MCP writes.
 - It judges only tools it saw run in the healthy replays, and skips any whose arguments change from run to run.
 - If your app routes a tool to a function with another name, map it: `[tools]` `send_reply = "Mailer.deliver"`.
 - Not observed: tools whose function has another name than the tool and is not mapped, tools living in installed packages or in another process (use the

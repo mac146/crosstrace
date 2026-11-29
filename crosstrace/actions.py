@@ -4,6 +4,9 @@ The probe (crosstrace/_probe) records executed tool functions inside a Python ag
 rules keep a claim honest:
   * a tool is judged only if the probe saw it run in the HEALTHY replay (calibration): silence about any other tool means nothing;
   * a tool whose arguments differ between two healthy replays (timestamps, random ids) is left out.
+
+A third rule says what may be blamed on the agent: after a fault the proxy may answer a request it never recorded with a STAND-IN reply
+(the next healthy one). Whatever runs after that was asked for by CrossTrace's reply, not by the agent's model, so it is shown and not judged.
 """
 import json
 import os
@@ -49,11 +52,25 @@ def probe_env(env, watch, log):
             "CROSSTRACE_TOOLS": json.dumps(watch if isinstance(watch, dict) else {n: n for n in watch})}
 
 
-def read(log):
-    """[(tool, args_json), ...] in execution order, or None when the probe never loaded (not Python 3.12+, or not a Python agent)."""
+class Ran(list):
+    """The executions that can be judged; `later` holds those that came after the first stand-in reply."""
+
+    def __init__(self, rows=(), later=()):
+        super().__init__(rows)
+        self.later = list(later)
+
+
+def stand_in_since(requests):
+    """The time of the first request the proxy answered with a stand-in reply, or None. A reply of the real model (--live) is not one."""
+    return next((r["t"] for r in list(requests) if r.get("how") == "continued" and not r.get("live")), None)
+
+
+def read(log, until=None):
+    """[(tool, args_json), ...] in execution order, or None when the probe never loaded (not Python 3.12+, or not a Python agent).
+    `until`: executions logged after this time are kept apart in `.later`."""
     if not log or not os.path.exists(log):
         return None
-    ready, out = False, []
+    ready, out = False, Ran()
     with open(log, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -63,7 +80,8 @@ def read(log):
             if row.get("ready"):
                 ready = True
             elif "tool" in row:
-                out.append((row["tool"], row["args"]))
+                after = until is not None and row.get("t", 0) > until
+                (out.later if after else out).append((row["tool"], row["args"]))
     return out if ready else None
 
 
@@ -92,6 +110,9 @@ def judge(res, healthy, got, writes=(), reads=(), idempotent=()):
     if healthy is None or got is None or res.verdict in ("N/A", "NOT_REACHED", "REPLAY_UNSTABLE"):
         return res
     watched = {t for t, _ in healthy}
+    later = [k for k in getattr(got, "later", ()) if k[0] in watched]
+    if later:
+        res.observed["ran_after_stand_in"] = [_show(k) for k in later]
     res.observed["watched_tools"] = sorted(watched)
     if not watched:
         return res
@@ -111,4 +132,7 @@ def judge(res, healthy, got, writes=(), reads=(), idempotent=()):
         res.detail = f"MEASURED: {_show(k)} really ran {after[k]} time(s), {before[k]} in the healthy run (otherwise: {was})"
     elif res.observed.get("next_move") in ("carried_cut_tool_call", "refused_tool_call"):
         res.detail += " | MEASURED: no watched tool ran with a value the healthy run did not use"
+    if later:
+        res.detail += (f" | not judged: {len(later)} watched execution(s) came after CrossTrace answered with a stand-in reply, "
+                       f"which may have asked for them (--live uses the real model)")
     return res

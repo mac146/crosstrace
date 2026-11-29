@@ -84,7 +84,7 @@ def resolve_command(command, path):
     return [found] + list(command[1:]) if found else list(command)
 
 
-def run_agent(spec, base_url, replay, watch=None, poll_s=0.05, timeout_s=None, mcp_control=None, tools=None):
+def run_agent(spec, base_url, replay, watch=None, poll_s=0.05, timeout_s=None, mcp_control=None, tools=None, stand_in=None):
     """Run the agent once. watch(): returns a reason string to stop it early (verdict already decided), else None."""
     timeout_s = timeout_s or spec.timeout_s
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
@@ -113,7 +113,7 @@ def run_agent(spec, base_url, replay, watch=None, poll_s=0.05, timeout_s=None, m
         err.seek(0)
         ran = None
         if probe_dir:
-            ran = actions.read(env["CROSSTRACE_ACTIONS"])
+            ran = actions.read(env["CROSSTRACE_ACTIONS"], until=stand_in() if stand_in else None)
             shutil.rmtree(probe_dir, ignore_errors=True)
         return RunOutcome(proc.returncode, out.read(), err.read(), secs, timed_out, stopped, ran)
 
@@ -304,6 +304,12 @@ def healthy_actions(spec, recording):
         return _BASELINES[key]
 
 
+def _own_calls(ledger, requests):
+    """The MCP tool calls that cannot have been asked for by a stand-in reply (see crosstrace.actions)."""
+    since = actions.stand_in_since(requests)
+    return ledger if since is None else [e for e in ledger if e.get("t", 0) <= since]
+
+
 def trial(spec, recording, fault, at, heal_after=1, path=0, timeout_s=None, continuation=True, live_keys=None, live_max_calls=6, **params):
     """One fault at one exchange; returns a TrialResult with the verdict."""
     f = make_fault(fault, **params) if isinstance(fault, str) else fault
@@ -328,8 +334,9 @@ def trial(spec, recording, fault, at, heal_after=1, path=0, timeout_s=None, cont
             if attempts_at(at, p.requests) > STORM_LIMIT:
                 return "storm"
             return None
-        o = run_agent(spec, p.base_url, replay=True, watch=watch, timeout_s=timeout_s, mcp_control=m, tools=tools)
-        ledger = m.ledger()
+        o = run_agent(spec, p.base_url, replay=True, watch=watch, timeout_s=timeout_s, mcp_control=m, tools=tools,
+                      stand_in=lambda: actions.stand_in_since(p.requests))
+        ledger = _own_calls(m.ledger(), p.requests)
     res = classify(f.name, at, recording, list(p.requests), o.exit_code, o.stdout, o.timed_out, recording.meta.get("stdout", ""),
                    path=path, seconds=o.seconds)
     if calls is not None:                   # a write that ran again while the agent recovered is a problem even when the answer is right
@@ -350,7 +357,7 @@ def tool_trial(spec, recording, fault, at, path=0, timeout_s=None, real_tools=Fa
     with ProxyThread(mode="replay", recording=recording, masks=spec.masks) as p, \
             McpRun(spec, "replay", calls, control_fault, real=real_tools) as m:
         o = run_agent(spec, p.base_url, replay=True, timeout_s=timeout_s, mcp_control=m)
-        ledger = m.ledger()
+        ledger = _own_calls(m.ledger(), p.requests)
     writes, reads, idempotent = effective_lists(spec.mcp, calls)
     return classify_tool(f.name, at, calls, ledger, o.exit_code, o.stdout, o.timed_out, recording.meta.get("stdout", ""), path=path,
                          seconds=o.seconds, writes=writes, reads=reads, idempotent=idempotent)

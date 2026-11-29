@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 from crosstrace.mcp.ledger import args_key, call_key, is_write, reply_text
 
@@ -106,7 +107,7 @@ class Replayer:
         resp = recorded[occ] if occ < len(recorded) else (recorded[-1] if recorded else None)
         if self.ctl.get("ledger"):
             _append(self.ctl["ledger"], {"seq": index, "server": self.name, "tool": name, "args_key": key, "write": write, "faulted": faulted,
-                                         "attempt": attempt, "unrecorded": resp is None})
+                                         "attempt": attempt, "unrecorded": resp is None, "t": time.time()})
         return {"index": index, "tool": name, "key": key, "faulted": faulted, "attempt": attempt, "resp": resp}
 
     def lost_reply(self, msg):
