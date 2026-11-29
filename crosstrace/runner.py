@@ -9,9 +9,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 
+from crosstrace import actions
 from crosstrace.masks import suggest_mask
 from crosstrace.mcp.http import McpHttp, env_name
 from crosstrace.mcp.ledger import effective_lists, locate, tool_calls
@@ -57,6 +59,7 @@ class RunOutcome:
     seconds: float
     timed_out: bool = False
     stopped_early: str = None
+    actions: list = None            # tool functions that really ran (see crosstrace.actions); None: not observed
 
 
 def _kill(proc):
@@ -80,12 +83,15 @@ def resolve_command(command, path):
     return [found] + list(command[1:]) if found else list(command)
 
 
-def run_agent(spec, base_url, replay, watch=None, poll_s=0.05, timeout_s=None, mcp_control=None):
+def run_agent(spec, base_url, replay, watch=None, poll_s=0.05, timeout_s=None, mcp_control=None, tools=None):
     """Run the agent once. watch(): returns a reason string to stop it early (verdict already decided), else None."""
     timeout_s = timeout_s or spec.timeout_s
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
         t0 = time.monotonic()
         env = spec.environ(base_url, replay, mcp_control)
+        probe_dir = tempfile.mkdtemp(prefix="crosstrace-probe-") if tools else None
+        if probe_dir:
+            env = actions.probe_env(env, tools, os.path.join(probe_dir, "actions.jsonl"))
         proc = subprocess.Popen(resolve_command(spec.command, env.get("PATH")), cwd=spec.cwd, env=env, stdout=out, stderr=err, text=True,
                                 start_new_session=(sys.platform != "win32"))
         timed_out, stopped = False, None
@@ -104,7 +110,11 @@ def run_agent(spec, base_url, replay, watch=None, poll_s=0.05, timeout_s=None, m
         secs = time.monotonic() - t0
         out.seek(0)
         err.seek(0)
-        return RunOutcome(proc.returncode, out.read(), err.read(), secs, timed_out, stopped)
+        ran = None
+        if probe_dir:
+            ran = actions.read(env["CROSSTRACE_ACTIONS"])
+            shutil.rmtree(probe_dir, ignore_errors=True)
+        return RunOutcome(proc.returncode, out.read(), err.read(), secs, timed_out, stopped, ran)
 
 
 class McpRun:
@@ -273,6 +283,25 @@ def stability(spec, recording, runs=2):
             "requests": [{k: r.get(k) for k in ("user-agent",)} for r in ua[:1]]}
 
 
+_BASELINES, _BASELINE_LOCK = {}, threading.Lock()
+
+
+def healthy_actions(spec, recording):
+    """What the tools do in a healthy replay, measured twice (once per command and recording). None: execution cannot be observed."""
+    tools = actions.tool_names(recording)
+    if not tools:
+        return None
+    key = (id(recording), tuple(spec.command), spec.cwd)
+    with _BASELINE_LOCK:
+        if key not in _BASELINES:
+            runs = []
+            for _ in range(2):
+                with ProxyThread(mode="replay", recording=recording, masks=spec.masks) as p, McpRun(spec, "replay", _mcp_calls(recording)) as m:
+                    runs.append(run_agent(spec, p.base_url, replay=True, mcp_control=m, tools=tools).actions)
+            _BASELINES[key] = actions.baseline(*runs)
+        return _BASELINES[key]
+
+
 def trial(spec, recording, fault, at, heal_after=1, path=0, timeout_s=None, continuation=True, live_keys=None, live_max_calls=6, **params):
     """One fault at one exchange; returns a TrialResult with the verdict."""
     f = make_fault(fault, **params) if isinstance(fault, str) else fault
@@ -282,6 +311,8 @@ def trial(spec, recording, fault, at, heal_after=1, path=0, timeout_s=None, cont
     calls = _mcp_calls(recording)
     healthy = recording.meta.get("stdout", "")
     live = {"live_keys": live_keys, "upstreams": spec.upstreams, "continuation_cap": live_max_calls} if live_keys else {}
+    baseline = healthy_actions(spec, recording)
+    tools = actions.tool_names(recording) if baseline else None
     with ProxyThread(mode="replay", recording=recording, faults=plan, masks=spec.masks, continuation=continuation, **live) as p, \
             McpRun(spec, "replay", calls) as m:
         def watch():
@@ -295,13 +326,13 @@ def trial(spec, recording, fault, at, heal_after=1, path=0, timeout_s=None, cont
             if attempts_at(at, p.requests) > STORM_LIMIT:
                 return "storm"
             return None
-        o = run_agent(spec, p.base_url, replay=True, watch=watch, timeout_s=timeout_s, mcp_control=m)
+        o = run_agent(spec, p.base_url, replay=True, watch=watch, timeout_s=timeout_s, mcp_control=m, tools=tools)
         ledger = m.ledger()
     res = classify(f.name, at, recording, list(p.requests), o.exit_code, o.stdout, o.timed_out, recording.meta.get("stdout", ""),
                    path=path, seconds=o.seconds)
     if calls is not None:                   # a write that ran again while the agent recovered is a problem even when the answer is right
         res = write_check(res, calls, ledger, *effective_lists(spec.mcp, calls))
-    return res
+    return actions.judge(res, baseline, o.actions, *effective_lists(spec.mcp, calls))
 
 
 def tool_trial(spec, recording, fault, at, path=0, timeout_s=None, real_tools=False):

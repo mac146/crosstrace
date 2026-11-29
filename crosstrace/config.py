@@ -21,7 +21,7 @@ DEFAULT_MODES = {
     "pr": {"faults": PR_FAULTS, "max_exchanges": 4, "stability_runs": 1, "jobs": 4},
     "nightly": {"faults": PR_FAULTS + NIGHTLY_EXTRA, "max_exchanges": 0, "stability_runs": 2, "jobs": 4},
 }
-VERDICTS_ALLOWED_IN_ALLOW = {"ENDED_EARLY", "RECOVERED_DIFFERENT", "SILENT", "PARTIAL", "HANG", "RETRY_STORM", "IGNORED_RETRY_AFTER",
+VERDICTS_ALLOWED_IN_ALLOW = {"WRONG_ACTION", "ENDED_EARLY", "RECOVERED_DIFFERENT", "SILENT", "PARTIAL", "HANG", "RETRY_STORM", "IGNORED_RETRY_AFTER",
                              "WRONG_RETRY", "DUPLICATE", "REPROMPTED", "DIVERGED"}
 
 TEMPLATE = '''# CrossTrace configuration. Docs: crosstrace --help, crosstrace faults

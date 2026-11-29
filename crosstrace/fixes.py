@@ -91,6 +91,11 @@ def advice(verdict, fault, requests=None, sdk=None):
                 "if your agent already uses a long timeout on purpose, raise `[test] trial_timeout_s` above timeout x attempts"] + (
             ["the SDK waits for whatever Retry-After says; cap it, or fail fast and let your scheduler retry"]
             if fault.startswith("rate_limit") and sdk and sdk.startswith("anthropic") else [])
+    if verdict == "WRONG_ACTION":
+        return ["a tool really ran with values from a broken reply: before running ANY tool, require the finish reason that closes the call "
+                "(`finish_reason == \"tool_calls\"`, Anthropic: `stop_reason == \"tool_use\"`) and treat a stream without it as a failed call",
+                "validate arguments strictly (required fields, no silent defaults to None), and give actions that change something an "
+                "idempotency key"]
     if verdict in ("SILENT", "PARTIAL"):
         if fault in BODY_ADVICE:
             return BODY_ADVICE[fault]

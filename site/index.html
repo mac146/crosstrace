@@ -176,12 +176,12 @@
   <section class="spec" aria-label="A real failure on a stock LangGraph agent">
     <div class="row"><div class="lab">The model sent<small>a tool call, streamed</small></div><div class="val">{"order_id": 42}</div></div>
     <div class="row"><div class="lab">The stream broke<small>half way through</small></div><div class="val">{"order_id": 4<span class="cut"></span><span class="lost">2}</span></div></div>
-    <div class="row"><div class="lab">The agent ran<small>no error, exit code 0</small></div><div class="val bad">get_order(order_id=4)<span class="badge">Silent</span></div></div>
+    <div class="row"><div class="lab">The agent ran<small>no error, exit code 0</small></div><div class="val bad">get_order(order_id=4)<span class="badge">Wrong action</span></div></div>
   </section>
 
   <section class="facts">
-    <div><b>3 / 3</b><span>cut tool calls ran anyway on a stock LangGraph agent</span></div>
-    <div><b>10 min</b><span>how long a stalled stream freezes an agent by default</span></div>
+    <div><b>2 / 3</b><span>cut tool calls ran a tool with a wrong value on a stock LangGraph agent (the third was rejected)</span></div>
+    <div><b>5 / 5</b><span>stalled streams left it hanging until the 60 s test limit (no read timeout set)</span></div>
     <div><b>38 trials</b><span>about two minutes, offline, from one recorded run</span></div>
   </section>
 
@@ -194,7 +194,7 @@
       <div class="step"><span class="n">01</span><b>Record</b><p>Run your agent once. Every request and the provider&rsquo;s exact response bytes are saved. Keys and headers never are.</p></div>
       <div class="step"><span class="n">02</span><b>Replay</b><p>Offline and free. The run must replay exactly before any fault, or CrossTrace names the field to mask.</p></div>
       <div class="step"><span class="n">03</span><b>Break</b><p>One call at a time: cut streams, stalls, resets, 429s, a lost tool reply. At the byte level, at every call.</p></div>
-      <div class="step"><span class="n">04</span><b>Judge</b><p>Did it retry, stop with an error, or carry on as if nothing happened? Facts, not a model&rsquo;s opinion.</p></div>
+      <div class="step"><span class="n">04</span><b>Judge</b><p>Did it retry, stop with an error, or carry on? For Python agents it also records which tool code really ran. Facts, not a model&rsquo;s opinion.</p></div>
     </div>
   </section>
 
@@ -211,7 +211,7 @@
 <span class="c">data: {"finish_reason": "tool_calls"}</span>
 <span class="c">data: [DONE]</span></pre></div>
       <div><h6>crosstrace test &middot; langgraph agent</h6>
-<pre><span class="r">&times; tool_args_cut</span>     <span class="r">SILENT</span>    3/3
+<pre><span class="r">&times; tool_args_cut</span>     <span class="r">WRONG_ACTION</span> 2/3
 <span style="color:#7d7a72">  ran get_order(order_id=4)</span>
 <span class="r">&times; stream_stall</span>       <span class="r">HANG</span>      5/5
 <span class="r">&times; stream_cut_clean</span>   <span class="y">PARTIAL</span>   2/5
@@ -219,7 +219,7 @@
 <span class="g">&check; rate_limit</span>         <span class="g">RECOVERED</span> 5/5
 <span class="g">&check; context_length</span>     <span class="g">SURFACED</span>  5/5
 
-<span class="w">10 failing trials &middot; exit code 1</span></pre></div>
+<span class="w">9 failing trials &middot; exit code 1</span></pre></div>
     </div>
   </section>
 
@@ -240,7 +240,7 @@
     <div class="scroll"><table class="tbl">
       <tr><th>Fault</th><th>What your agent sees</th><th>Verdict that fails the build</th></tr>
       <tr><td>stream_cut_clean</td><td>The stream ends early with no final event</td><td><span class="tag">PARTIAL</span> a cut answer printed as complete</td></tr>
-      <tr><td>tool_args_cut</td><td>A tool call&rsquo;s JSON cut halfway</td><td><span class="tag">SILENT</span> ran the tool on cut arguments</td></tr>
+      <tr><td>tool_args_cut</td><td>A tool call&rsquo;s JSON cut halfway</td><td><span class="tag">WRONG_ACTION</span> a tool really ran with a cut value</td></tr>
       <tr><td>stream_stall</td><td>Connection open, nothing arrives</td><td><span class="tag">HANG</span> never finished in the budget</td></tr>
       <tr><td>rate_limit, overloaded</td><td>429 with Retry-After, or an overloaded API</td><td><span class="tag">IGNORED_RETRY_AFTER</span><span class="tag">RETRY_STORM</span></td></tr>
       <tr><td>lost_response (MCP)</td><td>A tool ran, but its reply never arrives</td><td><span class="tag">DUPLICATE</span> a write that ran twice</td></tr>
@@ -253,7 +253,7 @@
     <h2>What four popular frameworks do <span>when a call breaks.</span></h2>
     <div class="scroll"><table class="tbl">
       <tr><th>Framework</th><th>Cut stream or tool call</th><th>Stalled response</th></tr>
-      <tr><td>LangGraph</td><td><span class="tag">ran the tool on cut arguments</span></td><td>hangs</td></tr>
+      <tr><td>LangGraph</td><td><span class="tag">ran tools with cut values (2 of 3)</span></td><td>hangs</td></tr>
       <tr><td>OpenAI Agents SDK</td><td><span class="tag ok">raised an error</span></td><td>hangs</td></tr>
       <tr><td>pydantic-ai</td><td>refused the cut call and told the model; <span class="tag">printed a cut answer as complete</span></td><td>hangs</td></tr>
       <tr><td>CrewAI</td><td><span class="tag">printed a cut answer as complete</span></td><td>hangs unless you set a timeout</td></tr>

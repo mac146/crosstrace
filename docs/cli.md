@@ -21,6 +21,7 @@ CrossTrace sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` to its local proxy fo
 |---|---|---|
 | `RECOVERED` | the agent retried (or fell back to another model) and finished with the healthy output | ok |
 | `SURFACED` | the agent stopped with an error (non-zero exit) | ok |
+| `WRONG_ACTION` | a tool function really ran with values the healthy run never used (Python 3.12+ agents; see the README) | problem |
 | `SILENT` | the agent moved on to its next model call without a successful answer to the failed one | problem |
 | `PARTIAL` | the agent printed the cut answer and exited 0 | problem |
 | `HANG` | no exit within the trial budget | problem |

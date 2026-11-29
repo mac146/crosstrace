@@ -203,7 +203,7 @@ def test_a_cut_tool_call_the_framework_refused_is_a_review_but_one_it_may_have_r
     refused = {"type": "function_call_output", "call_id": "c1",
                "output": '{"error":[{"type":"json_invalid","msg":"Invalid JSON: EOF while parsing a string at line 1 column 8"}]}'}
     r = verdict(refused)
-    assert r.verdict == "REPROMPTED" and "refused, not run" in r.detail and "json_invalid" in r.detail
+    assert r.verdict == "REPROMPTED" and "was rejected" in r.detail and "json_invalid" in r.detail
     assert verdict({"type": "function_call_output", "call_id": "c1", "output": "{'status': 'shipped'}"}).verdict == "SILENT"      # it ran
     assert verdict(refused, {"type": "function_call_output", "call_id": "c2", "output": "ok"}).verdict == "SILENT"           # one result is normal
     assert verdict().verdict == "SILENT"                                                                                      # no result at all
@@ -344,6 +344,29 @@ def test_classify_unit_cases():
     reqs2 = [{**base, "idx": 0, "how": "in_order", "t": 0, "fault": "tool_args_cut", "attempt": 1},
              {**base, "idx": None, "how": "miss", "t": 1, "request": nxt}]
     r = classify("tool_args_cut", 0, recd2, reqs2, 0, "", False, "ok")
-    assert r.verdict == "SILENT" and "ran tool get_order with arguments {\"order_" in r.detail
+    assert r.verdict == "SILENT" and "carried tool call get_order {\"order_" in r.detail and "ran tool" not in r.detail
+    assert "cannot show whether the tool's code ran" in r.detail
     assert early_silent(0, [{**base, "idx": 0, "fault": "x", "t": 0}, {**base, "idx": 1, "t": 1}])
     assert not early_silent(0, [{**base, "idx": 0, "fault": "x", "t": 0}, {**base, "idx": 0, "t": 1}, {**base, "idx": 1, "t": 2}])
+
+
+# the tool results real frameworks sent back after a cut tool call (captured from replays on 2026-11-29)
+@pytest.mark.parametrize("result", [
+    "Error invoking tool 'get_order' with kwargs {} with error:\n order_id: Field required\n Please fix the error and try again.",
+    "get_order() missing 1 required positional argument: 'order_id'",
+    "track_shipment() missing 2 required positional arguments: 'carrier' and 'tracking_number'",
+    "1 validation error for get_order\norder_id\n  Field required [type=missing]",
+])
+def test_an_argument_error_result_means_the_cut_call_was_rejected(result):
+    from crosstrace.verdict import _REJECTION
+    assert _REJECTION.search(result)
+
+
+@pytest.mark.parametrize("result", [
+    "order 4 not found", "no tracking information", "unknown tracking number",
+    "{'customer': 'Asha', 'item': 'mug', 'status': 'shipped'}", "the refund requires a reason field", "validation passed",
+])
+def test_an_ordinary_tool_result_is_not_read_as_a_rejection(result):
+    from crosstrace.verdict import _REJECTION
+    assert not _REJECTION.search(result)
+

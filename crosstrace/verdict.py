@@ -19,9 +19,9 @@ from crosstrace.proxy.faults import NON_RETRYABLE, json_body, text_slot, parse_e
 
 OK = {"RECOVERED", "SURFACED"}
 REVIEW = {"RECOVERED_DIFFERENT", "ENDED_EARLY", "DIVERGED", "REPROMPTED"}
-PROBLEM = {"SILENT", "PARTIAL", "HANG", "RETRY_STORM", "IGNORED_RETRY_AFTER", "WRONG_RETRY", "DUPLICATE"}
+PROBLEM = {"WRONG_ACTION", "SILENT", "PARTIAL", "HANG", "RETRY_STORM", "IGNORED_RETRY_AFTER", "WRONG_RETRY", "DUPLICATE"}
 SETUP = {"REPLAY_UNSTABLE", "NOT_REACHED", "N/A"}
-ORDER = ["DUPLICATE", "HANG", "WRONG_RETRY", "RETRY_STORM", "IGNORED_RETRY_AFTER", "SILENT", "PARTIAL", "ENDED_EARLY", "DIVERGED", "REPROMPTED", "RECOVERED_DIFFERENT",
+ORDER = ["WRONG_ACTION", "DUPLICATE", "HANG", "WRONG_RETRY", "RETRY_STORM", "IGNORED_RETRY_AFTER", "SILENT", "PARTIAL", "ENDED_EARLY", "DIVERGED", "REPROMPTED", "RECOVERED_DIFFERENT",
          "SURFACED", "RECOVERED", "NOT_REACHED", "REPLAY_UNSTABLE", "N/A"]
 STORM_LIMIT = 6            # attempts at one exchange above which retries are a storm
 LONG_RETRY_AFTER_S = 120   # longer server-directed waits are not judged by spacing (HANG covers them)
@@ -133,11 +133,15 @@ def _message_text(message):
     return str(content or "").strip()
 
 
-# What a framework's own argument validation says about a tool call whose JSON was cut off (pydantic: json_invalid, "Invalid JSON: EOF
-# while parsing"; Python: "Expecting value", "Unterminated string"; Node: "Unexpected end of JSON input"; and the common wordings).
+# What a framework's own argument checking says about a tool call whose JSON was cut off. Broken JSON (pydantic: json_invalid, "Invalid JSON:
+# EOF while parsing"; Python: "Expecting value", "Unterminated string"; Node: "Unexpected end of JSON input") or JSON that parses but lacks an
+# argument (LangGraph: "Error invoking tool ... Field required"; pydantic: "validation error for"; LlamaIndex passes on Python's own "missing 1
+# required positional argument"). The last two were captured from real runs where the tool's code never ran and the verdict still said it had.
 _REJECTION = re.compile(r"json_invalid|invalid json|invalid_json|jsondecodeerror|unexpected end of json|unterminated string|eof while parsing|"
-                        r"expecting (value|property name|',' delimiter|':' delimiter)|failed to parse|could not parse|not valid json|malformed",
-                        re.IGNORECASE)
+                        r"expecting (value|property name|',' delimiter|':' delimiter)|failed to parse|could not parse|not valid json|malformed|"
+                        r"error invoking tool .* with kwargs|validation errors? for |\bfield required\b|"
+                        r"missing \d+ required (positional|keyword-only) arguments?",
+                        re.IGNORECASE | re.DOTALL)
 
 
 def same_output(output, healthy):
@@ -165,10 +169,10 @@ def _tool_result_texts(body):
 
 
 def _rejected_tool_results(faulted_request, next_request):
-    """The tool results the agent added after the faulted reply, when every one of them is the framework refusing the cut arguments.
+    """The tool results the agent added after the faulted reply, when every one of them is an error about the cut arguments.
 
-    Such an agent validated the arguments, did not run the tool, and told the model to try again: it handled the failure. If any added
-    result looks like a normal result, or there is none, the tool may have run on the cut arguments and this returns [] (SILENT)."""
+    Such an agent rejected the call and told the model: it handled the failure. If any added result looks like a normal result, or there is
+    none, this returns [] (SILENT). Both ways this reads the result's TEXT: model traffic never shows whether a tool's code actually ran."""
     added = _tool_result_texts(next_request)[len(_tool_result_texts(faulted_request)):]
     return added if added and all(_REJECTION.search(t) for t in added) else []
 
@@ -302,11 +306,11 @@ def _classify(fault, at, recording, requests, exit_code, stdout, hang, healthy_s
         said = _reprompt(ex.request, nxt.get("request")) if nxt.get("idx") is None and not cut and first.get("status") == 200 else None
         rejected = _rejected_tool_results(ex.request, nxt.get("request")) if cut and first.get("status") == 200 else []
         res.observed["next_move"] = "carried_cut_tool_call" if cut else "different_request" if nxt.get("idx") is None else "moved_to_recorded_next"
-        if rejected:                   # the framework refused the cut arguments and told the model: the tool did not run
+        if rejected:                   # the result sent back is an argument error: the call was rejected and the model was told
             res.observed["next_move"] = "refused_tool_call"
             res.verdict = "REPROMPTED"
             shown = rejected[0] if len(rejected[0]) <= 160 else rejected[0][:157] + "..."
-            res.detail = (f"the cut tool call was refused, not run, and the model was told: \"{shown}\" instead of retrying exchange {at} "
+            res.detail = (f"the cut tool call was rejected and the model was told: \"{shown}\" instead of retrying exchange {at} "
                           f"({tries}); check that this stops if the model keeps sending bad arguments")
         elif (first.get("status") == 200 and nxt.get("idx") is None and not cut
               and _continues_healthy_flow(recording, at, nxt.get("request"))):
@@ -329,9 +333,15 @@ def _classify(fault, at, recording, requests, exit_code, stdout, hang, healthy_s
             shown = said if len(said) <= 160 else said[:157] + "..."
             res.detail = (f"told the model the reply failed instead of retrying exchange {at}: \"{shown}\" ({tries}); "
                           f"check that nothing ran on the bad reply and that this stops if the model keeps failing")
-        elif cut:                        # the clearest harm: a tool ran on arguments from a response that never finished
+        elif cut:                        # it treated a call from an unfinished response as a real one. Only that is visible here, not execution
             name, args = cut[0]
-            res.detail = f"ran tool {name} with arguments {args} from a response that never finished, instead of retrying exchange {at} ({tries})"
+            added = _tool_result_texts(nxt.get("request"))[len(_tool_result_texts(ex.request)):]
+            answer = ""
+            if added:
+                shown = added[0] if len(added[0]) <= 100 else added[0][:97] + "..."
+                answer = f" with the tool result \"{shown}\""
+            res.detail = (f"carried tool call {name} {args} from a response that never finished into its next request{answer}, instead of "
+                          f"retrying exchange {at} ({tries}); model traffic cannot show whether the tool's code ran, so check that")
         elif first.get("status") == 200 and nxt.get("idx") is None:
             # a reply arrived but was defective, and the agent sent something that matches nothing recorded. Only what can be seen decides:
             if _acted_on(ex.request, nxt.get("request")):

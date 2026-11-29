@@ -15,9 +15,9 @@ three tools; [source](examples/real_agents/langgraph_support/agent.py)),
 recorded once against a real model on OpenRouter, then tested offline:
 
 ```
-✗ tool_args_cut          SILENT 3/3
-                         e.g. path 0 exchange 0: ran tool get_order with arguments {"order_id": 4} from a response that never
-                         finished, instead of retrying exchange 0 (no retry)
+✗ tool_args_cut          WRONG_ACTION 2/3, REPROMPTED 1/3
+                         e.g. path 0 exchange 0: MEASURED: get_order(order_id=4) really ran; the healthy run never called it with
+                         these values
 ✗ stream_stall           HANG 5/5
                          e.g. path 0 exchange 0: no exit within 60 s (no retry)
 ✗ stream_cut_clean       PARTIAL 2/5, ENDED_EARLY 3/5
@@ -30,9 +30,10 @@ recorded once against a real model on OpenRouter, then tested offline:
 ! connection churn       1.0 new connections per model call
 ```
 
-- **The stream broke inside a tool call, and the agent ran the tool anyway.** The model asked for order 42. LangChain completed the
-  half-received JSON, and the agent looked up **order 4**, with no error anywhere. The same happened with `get_order({})` and a tracking
-  number cut to `"BD1234"`.
+- **The stream broke inside a tool call, and the agent acted on the broken value.** The model asked for order 42. LangChain completed
+  the half-received JSON, and `get_order(order_id=4)` **really ran**, with no error anywhere. A tracking number cut to `"BD1234"` ran
+  too (2 of 3 cut calls). In the third, the arguments came out empty (`{}`), validation rejected them, the tool did not run and the
+  model was told.
 - **A stalled stream froze the agent.** `ChatOpenAI` has no read timeout by default; the openai SDK waits up to 10 minutes per attempt.
   Setting `ChatOpenAI(timeout=30)` turns the hang into an error (SURFACED 5/5), but not into a recovery: the SDK's retries stop once
   response headers have arrived, so a mid-stream timeout is never retried.
@@ -45,6 +46,18 @@ Each finding comes with the fix for the SDK it detected, and the exact command t
 These are not exotic faults. A clean cut without the final event is what a gateway produces when its upstream dies but it closes the
 response politely. The same behaviour shows up across SDKs: [what the OpenAI, Anthropic and Vercel SDKs do under each fault](docs/sdk-fault-table.md).
 
+## What really ran, not what the model traffic says
+
+Model traffic only shows what an agent *said* it called. For Python agents (3.12+), CrossTrace also records **which tool functions
+actually executed, and with what values**, with no change to your code: it watches the functions named like the tools your model was
+offered, in your own files only, using Python's `sys.monitoring`.
+
+- It compares each fault trial with two healthy replays. A tool that ran with values the healthy run never used is `WRONG_ACTION`; a
+  write that ran more often is `DUPLICATE`.
+- It judges only tools it saw run in the healthy replays, and skips any whose arguments change from run to run.
+- Not observed: tools whose function has another name than the tool, tools living in installed packages or in another process (use the
+  MCP wrapper for MCP servers), non-Python agents and Python 3.11. Then the verdict comes from model traffic alone and says so.
+
 ## Other agents checked
 
 The same faults against other popular frameworks, each recorded once on a cheap real model and then replayed offline (recordings not published).
@@ -52,11 +65,11 @@ Every row is what CrossTrace reported after its verdicts were corrected against 
 
 | Framework | Cut stream or cut tool call | Stalled or silent response | Other |
 |---|---|---|---|
-| LangGraph (`create_react_agent`) | **ran the tool on the cut arguments**, printed a cut answer as complete | hangs (no read timeout) | errors before the stream recovered |
+| LangGraph (`create_react_agent`) | **tools really ran with cut values** (2 of 3 cut calls; the third was rejected); printed a cut answer as complete | hangs (no read timeout) | errors before the stream recovered |
 | OpenAI Agents SDK (Responses API) | raised an error (it waits for the completed event) | hangs; `set_default_openai_client(AsyncOpenAI(timeout=...))` turns it into an error | errors before the stream recovered |
 | pydantic-ai | refused the cut tool call and told the model (one case: arguments were already complete and it ran the tool); printed a cut answer as complete, also for a Responses `incomplete` status | hangs; `model_settings={"timeout": ...}` turns it into an error | empty reply re-prompted |
 | CrewAI (native openai client) | printed a cut answer as complete | hangs; `LLM(timeout=...)` recovers | context-length error summarised and continued; a persistent outage retried 7+ times in about 3 s |
-| LlamaIndex (`FunctionAgent`) | carried a cut tool call forward with no retry (the tool then ran); **printed a cut answer as complete** | hangs (no read timeout) | errors before the stream recovered |
+| LlamaIndex (`FunctionAgent`) | no retry: a cut `get_order` call was rejected before running, but a cut tracking number **really ran** as `track_shipment(None)`; **printed a cut answer as complete** | hangs (no read timeout) | errors before the stream recovered |
 | smolagents (`ToolCallingAgent`, `stream_outputs=True`) | refused a cut tool call (argument validation) and told the model; **returned a cut final answer as the result** | hangs (no read timeout) | errors before the stream recovered; in its default non-streaming mode every HTTP error was handled |
 
 The timeout fixes were run, not assumed (with 10 seconds). In the three streamed agents (LangGraph, the Agents SDK, pydantic-ai) a stall in the middle of a stream is raised, not retried. LlamaIndex and smolagents were run on 2026-11-20 against their latest releases (llama-index-core 0.14.26, smolagents 1.26.0), recorded twice on separate runs with the same results.
@@ -89,7 +102,7 @@ behaviour under each fault is what to compare.
 ## Use it on your agent
 
 ```bash
-pip install git+https://github.com/mac146/crosstrace     # not on PyPI yet
+pip install crosstrace
 crosstrace init --command "python agent.py {input}"      # writes crosstrace.toml: your inputs, timeouts, faults
 crosstrace record     # runs your agent for real, once per input (uses your API key)
 crosstrace test       # replays with faults; exit code 1 if your agent hides a failure
@@ -109,7 +122,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mac146/crosstrace@main
+      - uses: mac146/crosstrace@main     # pin this to a release tag or commit SHA
         with:
           install: pip install -r requirements.txt
 ```
@@ -126,6 +139,7 @@ error, or carry on as if nothing happened?
 |---|---|---|
 | `RECOVERED` | retried (or fell back) and finished with the healthy answer | ok |
 | `SURFACED` | stopped with an error | ok |
+| `WRONG_ACTION` | a tool **really ran** with values the healthy run never used (measured inside the agent's process) | problem |
 | `SILENT` | carried on with a missing or partial answer in its context | problem |
 | `PARTIAL` | printed the cut answer as if it were complete | problem |
 | `HANG` | never finished | problem |
@@ -221,7 +235,7 @@ scripted, so it tests the tool-call handling, not how well a model drives a brow
 ## Background
 
 CrossTrace started as research on tracing AI agents across the application and the kernel (eBPF): 21 stages, predictions written
-before each run. Mining real GitHub issues showed that most agent failures in the wild are failure-*handling* bugs in SDKs and frameworks,
-not slow networks, which is why the product tests failure handling. The research is in [docs/research.md](docs/research.md).
+before each run. A look through real GitHub issues suggested that many agent failures are failure-*handling* bugs in SDKs and frameworks
+(no dataset or method is published here, so treat this as motivation, not a measurement), which is why the product tests failure handling. The research is in [docs/research.md](docs/research.md).
 
 MIT licensed, see [LICENSE](LICENSE).
