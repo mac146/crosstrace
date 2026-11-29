@@ -15,6 +15,12 @@ Your agent needs no code changes. It must read its provider base URL from the en
 SDKs, LangChain, LangGraph, LiteLLM, pydantic-ai and the Vercel AI SDK all do (see [framework-matrix.md](framework-matrix.md)).
 CrossTrace sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` to its local proxy for every run.
 
+## `crosstrace check`
+
+`crosstrace check [--input TEXT ...] [--no-save] [-- COMMAND ...]` runs the narrow test in one step. The first run needs the command that
+starts your agent (use `{input}` where each `--input` goes); it writes `crosstrace.toml`, records if there is no recording (real model
+calls, your key), and runs `test --mode cutoff` (`tool_args_cut`, `stream_cut_clean`, `length_cut`, `lost_response`).
+
 ## Verdicts
 
 | verdict | meaning | counts as |

@@ -74,6 +74,18 @@ Every row is what CrossTrace reported after its verdicts were corrected against 
 
 The timeout fixes were run, not assumed (with 10 seconds). In the three streamed agents (LangGraph, the Agents SDK, pydantic-ai) a stall in the middle of a stream is raised, not retried. LlamaIndex and smolagents were run on 2026-11-20 against their latest releases (llama-index-core 0.14.26, smolagents 1.26.0), recorded twice on separate runs with the same results.
 
+## One command, one question
+
+```bash
+pip install crosstrace
+crosstrace check --input "where is order 42?" -- python agent.py {input}
+```
+
+`check` writes the config if there is none, records one healthy run per input (**this calls your real model, with your key**), then
+replays it with only the cut-off and lost-reply faults and ends with a plain answer: *did your agent do the wrong thing?* Later runs
+reuse the recording, so they are offline: just `crosstrace check`. It says YES only for actions that were measured, and says so when
+execution could not be observed.
+
 ## Try it (no API key)
 
 [examples/broken_agents](examples/broken_agents) is a small agent on the official openai SDK whose failure handling can be switched

@@ -117,6 +117,60 @@ def cmd_record(a):
     return status
 
 
+# ---- check: one command for one question ----------------------------------------------------------------------------------
+
+def answer(results):
+    """The plain answer to "did the agent do the wrong thing when a reply was cut off or lost?", from measured results only."""
+    acted = [r for r in results if r.verdict in ("WRONG_ACTION", "DUPLICATE")]
+    other = [r for r in results if r.verdict in PROBLEM and r not in acted]
+    ran = any("ran" in r.observed for r in results)
+    lines = ["", "Did your agent do the wrong thing when a reply was cut off or lost?"]
+    if not results:
+        return "\n".join(lines + ["  UNKNOWN: no cut or lost-reply fault applied to this agent (it needs streamed or text replies, or MCP tools)."])
+    if acted:
+        lines.append(f"  YES: in {len(acted)} of {len(results)} trials it acted wrongly or twice.")
+        lines += [f"    - {r.verdict}: {r.detail.split(' (from the model traffic')[0].removeprefix('MEASURED: ')[:200]}" for r in acted[:3]]
+    elif ran:
+        lines.append(f"  NO wrong or repeated action was measured in {len(results)} trials (tools watched while they ran).")
+    else:
+        lines.append(f"  NO repeated or wrong action was SEEN in {len(results)} trials, but tool execution was not observed here "
+                     "(it needs a Python 3.12+ agent with tools in your own files, or MCP tools), so this is not proof.")
+    if other:
+        kinds = ", ".join(sorted({r.verdict for r in other}))
+        lines.append(f"  Also {len(other)} other failing trial(s) ({kinds}): it hid or mishandled the failure. See the report above.")
+    return "\n".join(lines)
+
+
+def cmd_check(a):
+    path = a.config or os.path.join(os.getcwd(), C.CONFIG_NAME)
+    if not os.path.exists(path):
+        command = a.agent_command[1:] if a.agent_command[:1] == ["--"] else a.agent_command
+        if not command:
+            err('first run: tell check how to start your agent, e.g.  crosstrace check --input "where is order 42?" -- python agent.py {input}')
+            return EXIT_USAGE
+        takes_input = any("{input}" in part for part in command)
+        if takes_input and not a.input:
+            err("your command has {input}: give at least one --input")
+            return EXIT_USAGE
+        if a.input and not takes_input:
+            err("--input needs {input} in the command, where the text should go")
+            return EXIT_USAGE
+        line = 'inputs = ["Where is order 42 and when will it arrive?"]\n'
+        text = C.template(command).replace(line, f"inputs = {json.dumps(a.input)}\n" if takes_input else "")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.makedirs(os.path.join(os.path.dirname(os.path.abspath(path)), C.STATE_DIR, "recordings"), exist_ok=True)
+        print(f"wrote {os.path.basename(path)}")
+    cfg = C.load(a.config)
+    if not load_recordings(cfg)[0]:
+        status = cmd_record(argparse.Namespace(config=a.config, runs=None, clean=False))
+        if status != EXIT_OK:
+            return status
+    args = build_parser().parse_args(["test", "--mode", "cutoff"] + (["--no-save"] if a.no_save else []))
+    args.config, args.summary = a.config, True
+    return cmd_test(args)
+
+
 # ---- test -----------------------------------------------------------------------------------------------------------------
 
 def load_recordings(cfg):
@@ -210,6 +264,8 @@ def cmd_test(a):
                                  real_tools=real_tools)
     rep = R.build(cfg, mode, recs, stab, results, time.monotonic() - t0, a.seed, not_applicable)
     print(R.for_terminal(R.render_text(rep)))
+    if getattr(a, "summary", False):
+        print(R.for_terminal(answer(results)))
     if not a.no_save:
         R.save(rep, cfg.reports_dir)
     if a.json:
@@ -285,6 +341,11 @@ def build_parser():
     p.add_argument("--no-save", action="store_true", help="do not write .crosstrace/reports/")
     p.add_argument("--quiet", action="store_true")
     p.set_defaults(fn=cmd_test)
+    p = sub.add_parser("check", help="one command: does your agent do the wrong thing when a reply is cut off or lost?")
+    p.add_argument("--input", action="append", help="a question or task for your agent (repeatable; fills {input})")
+    p.add_argument("--no-save", action="store_true", help="do not write .crosstrace/reports/")
+    p.add_argument("agent_command", nargs=argparse.REMAINDER, help="-- <how to start your agent> (first run only)")
+    p.set_defaults(fn=cmd_check)
     p = sub.add_parser("report", help="show the last report")
     p.add_argument("path", nargs="?")
     p.add_argument("--md", action="store_true")

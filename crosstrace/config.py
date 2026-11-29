@@ -19,6 +19,8 @@ NIGHTLY_EXTRA = ["stream_cut_fin", "stream_cut_rst", "stream_error_event", "malf
                  "rate_limit_http_date", "auth", "empty_content", {"name": "server_error", "heal": "never"}]
 DEFAULT_MODES = {
     "pr": {"faults": PR_FAULTS, "max_exchanges": 4, "stability_runs": 1, "jobs": 4},
+    # the narrow question behind `crosstrace check`: does the agent do the wrong thing when a reply is cut off or lost?
+    "cutoff": {"faults": ["tool_args_cut", "stream_cut_clean", "length_cut", "lost_response"], "max_exchanges": 4, "stability_runs": 1, "jobs": 4},
     "nightly": {"faults": PR_FAULTS + NIGHTLY_EXTRA, "max_exchanges": 0, "stability_runs": 2, "jobs": 4},
 }
 VERDICTS_ALLOWED_IN_ALLOW = {"WRONG_ACTION", "ENDED_EARLY", "RECOVERED_DIFFERENT", "SILENT", "PARTIAL", "HANG", "RETRY_STORM", "IGNORED_RETRY_AFTER",
