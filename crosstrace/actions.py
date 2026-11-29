@@ -31,10 +31,14 @@ def watch_list(names, mapping=None):
     otherwise for apps that route a tool name to another function (value: a function name or a qualified name such as "Shop.refund")."""
     mapping = mapping or {}
     out = {n: n for n in names if n not in mapping}
+    shared = {}
     for tool in names:
         if tool in mapping:
             for function in [mapping[tool]] if isinstance(mapping[tool], str) else mapping[tool]:
-                out[function] = tool
+                shared.setdefault(function, []).append(tool)
+    for function, tools in shared.items():
+        # one dispatcher for several tools: it cannot be labelled as any one of them (the recorded arguments say which it was)
+        out[function] = tools[0] if len(tools) == 1 else "|".join(sorted(tools))
     return out
 
 

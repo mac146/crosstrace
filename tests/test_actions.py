@@ -127,3 +127,8 @@ def test_the_answer_names_the_tools_it_could_not_watch():
     text = answer([r], ["get_order", "send_reply"])
     assert "Not watched, so not judged: send_reply" in text
 
+
+def test_a_shared_dispatcher_is_not_labelled_as_one_of_its_tools():
+    got = actions.watch_list(["refund", "send"], {"refund": "execute", "send": "execute"})
+    assert got == {"execute": "refund|send"}                    # before: the last tool silently won
+
