@@ -383,6 +383,21 @@ def text_slot(obj):
     return None
 
 
+def args_slot(obj):
+    """(container, key) that holds the arguments of the LAST tool call of a non-streamed reply, when they are a string (OpenAI chat
+    completions and Responses). Anthropic sends a parsed object, which cannot be half-written, so it has none."""
+    found = None
+    if isinstance(obj.get("choices"), list) and obj["choices"] and isinstance(obj["choices"][0], dict):
+        for call in (obj["choices"][0].get("message") or {}).get("tool_calls") or []:
+            function = (call or {}).get("function") or {}
+            if isinstance(function.get("arguments"), str) and len(function["arguments"]) > 1:
+                found = function, "arguments"
+    for item in obj.get("output") or []:
+        if isinstance(item, dict) and item.get("type") == "function_call" and isinstance(item.get("arguments"), str)                 and len(item["arguments"]) > 1:
+            found = item, "arguments"
+    return found
+
+
 def _mark_hit_length_limit(obj):
     if isinstance(obj.get("choices"), list):
         obj["choices"][0]["finish_reason"] = "length"
@@ -407,19 +422,27 @@ class _NeedsAnswerText(Fault):
         return obj is not None and text_slot(obj) is not None
 
 
-class LengthCut(_NeedsAnswerText):
-    """A valid reply that stopped at the output-token limit: HTTP 200, the text cut short, and the provider's own signal for it
-    (finish_reason "length", Anthropic stop_reason "max_tokens", Responses status "incomplete"). A caller that never reads the stop
-    reason treats half an answer as the whole answer."""
+class LengthCut(Fault):
+    """A valid reply that stopped at the output-token limit: HTTP 200, the text or the tool call's argument string cut short, and the
+    provider's own signal for it (finish_reason "length", Anthropic stop_reason "max_tokens", Responses status "incomplete"). A caller
+    that never reads the stop reason treats half an answer, or half a tool call, as the whole one."""
     name, defaults = "length_cut", {"cut": 0.5}
+
+    def applies(self, ex):
+        if ex.stream:
+            return False
+        obj = json_body(ex)
+        return obj is not None and (args_slot(obj) or text_slot(obj)) is not None
 
     async def serve(self, rw, ex, entry):
         obj = json_body(ex)
-        box, key = text_slot(obj)
+        call = args_slot(obj)                               # a reply that ends in a tool call is cut there: it is what came last
+        box, key = call or text_slot(obj)
         full = box[key]
-        box[key] = full[:max(1, round(len(full) * self.p["cut"]))]
+        box[key] = full[:max(1, min(len(full) - 1, round(len(full) * self.p["cut"])))]
         _mark_hit_length_limit(obj)
-        entry.update(status=ex.status, fault_detail={"chars_sent": len(box[key]), "chars_total": len(full)})
+        prefix = "args_chars" if call else "chars"          # a cut call prints nothing: the verdict must not look for its text
+        entry.update(status=ex.status, fault_detail={f"{prefix}_sent": len(box[key]), f"{prefix}_total": len(full)})
         await rw.send_full(ex.status, ex.headers, _dump(obj))
         return True
 

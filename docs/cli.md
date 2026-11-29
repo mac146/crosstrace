@@ -47,7 +47,8 @@ judge. Trials whose verdict is already certain are stopped early.
 
 Many agents call the model without streaming, with an SDK or a hand-written HTTP client. Three faults return a response that looks fine
 to the HTTP layer and is not: `length_cut` (HTTP 200, the answer cut short, with the provider's own length signal: `finish_reason: "length"`,
-`stop_reason: "max_tokens"`, or Responses `status: "incomplete"`), `empty_content` (HTTP 200, a valid body with no answer text) and
+`stop_reason: "max_tokens"`, or Responses `status: "incomplete"`; when an OpenAI-format reply ends in a tool call, the call's argument string
+is what gets cut), `empty_content` (HTTP 200, a valid body with no answer text) and
 `malformed_body` (HTTP 200, a correct `Content-Length`, JSON cut off part way). They do not apply to streamed calls, which have their own
 faults. `length_cut` and `malformed_body` are in `pr` mode, `empty_content` in `nightly`.
 
