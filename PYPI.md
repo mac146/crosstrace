@@ -14,8 +14,17 @@ crosstrace record     # runs your agent for real, once per input (uses your API 
 crosstrace test       # replays with faults, offline; exit code 1 if your agent hides a failure
 ```
 
-What it found in a stock LangGraph agent: a stream cut inside a tool call made it run the tool on the truncated arguments (the model asked for
-order 42, the agent looked up order 4, no error); a stalled stream froze it; a cut answer was printed as the whole answer.
+Or ask one question with one command: does your agent do the wrong thing when a reply is cut off or lost?
+
+```bash
+crosstrace check -- python agent.py "{input}"
+```
+
+For Python 3.12+ agents it records which tool functions really ran, and with what values, with no change to your code. A tool that ran with
+values the healthy run never used is `WRONG_ACTION`.
+
+What it found in a stock LangGraph agent: a stream cut inside a tool call made it run the tool on the truncated arguments, in 2 of 3 cut
+calls (the model asked for order 42, the agent looked up order 4, no error); a stalled stream froze it; a cut answer was printed as the whole answer.
 
 It also tests MCP tool calls over stdio: when a tool succeeded but its response was lost, a retry can repeat a write (a second email, a second
 form submit). CrossTrace counts writes after recovery and reports `DUPLICATE`.
