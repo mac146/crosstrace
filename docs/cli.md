@@ -73,12 +73,15 @@ Under `record` a local stand-in forwards to the real URL (your headers and token
 answers from the recording and never calls the server. A GET gets 405 (no server-to-client stream).
 
 `crosstrace test --real-tools` runs the real MCP servers in `lost_response` trials (the model stays replayed), so a retried write really
-happens twice and the report says what the server answered. Use a test account or a sandbox.
+reaches the server and the report says what it answered. Use a test account or a sandbox.
 
 `lost_response` (`[faults.lost_response]`: `how = "error"` (default: a transport error, or a 504 over HTTP), `"drop"` (HTTP only: the connection is closed with no reply) or `"silent"` (nothing; an agent with no tool timeout
 hangs), `persistent = true` to keep failing the retries) loses the response to each recorded tool call in turn. The tool counts as having run.
 
-`DUPLICATE`: a write ran more often than in the healthy run. It is checked in every trial, including model faults, so an agent that recovers
+`UNCONFIRMED_DUPLICATE` (review, real tools only): the write was sent again and, because the server answered with an error, a second change
+is not confirmed. It is not ruled out either: check the server's data. A run that failed for another reason keeps that verdict.
+
+`DUPLICATE`: a write was sent more often than in the healthy run (calls are counted, not changes made). It is checked in every trial, including model faults, so an agent that recovers
 from a model failure by redoing a tool call is caught. Which tools are writes is guessed from their names; override it:
 
 ```toml

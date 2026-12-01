@@ -8,8 +8,10 @@ import sys
 import pytest
 
 from crosstrace import config as C, runner
-from crosstrace.mcp.ledger import args_key, effective_lists, excess_writes, is_write, same_call, split_key, tool_calls, tool_hints
+from crosstrace.mcp.ledger import args_key, effective_lists, excess_writes, is_write, reply_failed, reply_text, same_call, split_key, tool_calls, tool_hints
 from crosstrace.mcp.verdict import classify_tool, write_check
+from crosstrace.cli import answer
+from crosstrace.verdict import PROBLEM, REVIEW
 from crosstrace.mcp.wrap import ENV, Replayer
 from crosstrace.proxy.faults import CATALOG, TOOL_FAULTS, make_fault
 from crosstrace.proxy.recording import Exchange, Recording
@@ -210,7 +212,7 @@ def test_a_write_the_healthy_run_never_made_counts():
 def test_write_check_turns_a_recovery_into_duplicate_and_leaves_clean_runs_alone():
     twice = ledger_of(("refund", True, False, False), ("refund", True, False, False))
     res = write_check(TrialResult(path=0, fault="server_error", at=1, verdict="RECOVERED"), CALLS, twice)
-    assert res.verdict == "DUPLICATE" and "ran 2 time(s), 1 in the healthy run" in res.detail and "recovered and finished" in res.detail
+    assert res.verdict == "DUPLICATE" and "was sent 2 time(s), 1 in the healthy run" in res.detail and "recovered and finished" in res.detail
     once = ledger_of(("refund", True, False, False))
     assert write_check(TrialResult(path=0, fault="server_error", at=1, verdict="RECOVERED"), CALLS, once).verdict == "RECOVERED"
 
@@ -407,3 +409,46 @@ def test_the_replayer_knows_a_retry_with_a_new_key_is_the_same_call(tmp_path):
     assert [e["attempt"] for e in rows] == [1, 2] and not any(e["unrecorded"] for e in rows)
     res = classify_tool("lost_response", 0, calls, rows, 0, "done", False, "done")
     assert res.verdict == "DUPLICATE" and res.attempts == 2
+
+
+# what @playwright/mcp answered when a retried click pointed at an element that was gone: one new order existed, not two
+STALE_REF = {"result": {"content": [{"type": "text", "text": "### Error\nError: Ref e6 not found in the current page snapshot."}], "isError": True}}
+ACCEPTED = {"result": {"content": [{"type": "text", "text": "issued"}]}}
+
+
+def answered(*responses):
+    return [{**e, "reply": reply_text(r), "reply_failed": reply_failed(r)} for e, r in zip(entries(*[keyed()] * len(responses)), responses)]
+
+
+def check(ledger, before="RECOVERED"):
+    return write_check(TrialResult(path=0, fault="lost_response", at=0, verdict=before), healthy(keyed()), ledger)
+
+
+def test_a_retry_the_real_server_rejected_is_not_a_confirmed_duplicate():
+    res = check(answered(ACCEPTED, STALE_REF))
+    assert res.verdict == "UNCONFIRMED_DUPLICATE" and res.verdict in REVIEW and res.verdict not in PROBLEM
+    assert "NOT confirmed" in res.detail and "Ref e6 not found" in res.detail and "was sent 2 time(s)" in res.detail
+    assert res.observed["unconfirmed_duplicate"]
+
+
+def test_a_protocol_error_is_an_error_answer_too():
+    assert check(answered(ACCEPTED, {"error": {"code": -32000, "message": "boom"}})).verdict == "UNCONFIRMED_DUPLICATE"
+
+
+def test_two_accepted_answers_stay_a_duplicate_even_with_a_later_error():
+    assert check(answered(ACCEPTED, ACCEPTED)).verdict == "DUPLICATE"
+    assert check(answered(ACCEPTED, ACCEPTED, STALE_REF)).verdict == "DUPLICATE"
+
+
+def test_a_repeat_with_no_answer_seen_stays_a_duplicate():
+    assert check(answered(ACCEPTED) + entries(keyed(), keyed())[1:]).verdict == "DUPLICATE"
+
+
+def test_an_unconfirmed_repeat_never_hides_another_failure():
+    res = check(answered(ACCEPTED, STALE_REF), before="HANG")
+    assert res.verdict == "HANG" and "NOT confirmed" in res.detail
+
+
+def test_check_does_not_answer_no_when_a_repeat_is_unconfirmed():
+    text = answer([check(answered(ACCEPTED, STALE_REF))])
+    assert "UNCLEAR" in text and "NO " not in text

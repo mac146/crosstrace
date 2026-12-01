@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 
-from crosstrace.mcp.ledger import args_key, call_key, is_write, reply_text, same_call
+from crosstrace.mcp.ledger import args_key, call_key, is_write, reply_failed, reply_text, same_call
 
 ENV = "CROSSTRACE_MCP"
 LOST = {"code": -32000, "message": "Connection closed"}        # what an MCP client reports when the transport dies under a request
@@ -153,7 +153,8 @@ def run_live(cmd, control, name=None):
                     info = pending.pop(msg["id"], None)
                 if info:
                     if control.get("ledger"):
-                        _append(control["ledger"], {"seq": info["index"], "server": name, "reply": reply_text(msg)})
+                        _append(control["ledger"], {"seq": info["index"], "server": name, "reply": reply_text(msg),
+                                                    "reply_failed": reply_failed(msg)})
                     if info["faulted"]:
                         for out in r.lost_reply(msg):
                             _send(out)

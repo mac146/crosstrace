@@ -4,8 +4,8 @@ The write check runs on every trial, not only tool faults. A run that recovers f
 and still print the right answer; recovering is not enough to pass.
 """
 
-from crosstrace.mcp.ledger import excess_writes, new_key_used, same_call
-from crosstrace.verdict import TrialResult, same_output
+from crosstrace.mcp.ledger import excess_writes, new_key_used, operations, same_call
+from crosstrace.verdict import PROBLEM, TrialResult, same_output
 
 
 def _show(tool, key, limit=60):
@@ -14,25 +14,46 @@ def _show(tool, key, limit=60):
 
 
 def write_check(res, calls, ledger, writes=(), reads=(), idempotent=()):
-    """Turn any verdict into DUPLICATE when a write ran more often than in the healthy run. Returns res."""
+    """Turn a verdict into DUPLICATE when a write was sent more often than in the healthy run. Returns res.
+
+    What is counted is calls sent, not changes made. Against the real server (--real-tools) its answers are known: when, leaving out the
+    calls it answered with an error, no more operations remain than the healthy run had, a second change is not confirmed. That is
+    UNCONFIRMED_DUPLICATE, a review and not a pass, because an error does not prove that nothing changed. A run that already failed keeps
+    its own verdict."""
     extra = excess_writes(calls, ledger, writes, reads, idempotent)
     if not extra:
         return res
-    tool, key, expected, got = max(extra, key=lambda e: e[3] - e[2])
-    # a run against the real server saw it answer the repeat: that is the evidence the double write is real, not only counted
-    repeats = [e for e in ledger if e.get("write") and (e["tool"], same_call(e["args_key"])) == (tool, same_call(key))]
-    answers = [e["reply"] for e in repeats if e.get("reply")]
+    found = []
+    for tool, key, expected, got in extra:
+        repeats = [e for e in ledger if e.get("write") and (e["tool"], same_call(e["args_key"])) == (tool, same_call(key))]
+        accepted = operations([e["args_key"] for e in repeats if not e.get("reply_failed")])
+        found.append((accepted > expected, got - expected, tool, key, expected, got, repeats))
+    confirmable, _, tool, key, expected, got, repeats = max(found, key=lambda f: f[:2])
     before = res.verdict
     new = "a write the healthy run never made" if expected == 0 else f"{expected} in the healthy run"
-    res.detail = (f"{_show(tool, key)} ran {got} time(s), {new}"
-                  + ("; the agent recovered and finished, but the write was repeated" if before in ("RECOVERED", "RECOVERED_DIFFERENT")
+    res.detail = (f"{_show(tool, key)} was sent {got} time(s), {new}"
+                  + ("; the agent recovered and finished, but it sent the write again" if before in ("RECOVERED", "RECOVERED_DIFFERENT")
                      else f"; the run otherwise ended as {before}"))
     if new_key_used([e["args_key"] for e in repeats]):
         res.detail += "; a repeat carried a NEW idempotency key, so the server cannot know it is the same request"
         res.observed["new_idempotency_key"] = True
-    if len(answers) > 1:
-        res.detail += f"; the real server ran it {len(answers)} times and answered the last one: {answers[-1]!r}"
+    answered = [e for e in repeats if "reply" in e]
+    if answered:
         res.observed["real_tools"] = True
+    if not confirmable:
+        error = [e for e in answered if e.get("reply_failed")][-1].get("reply", "")
+        res.observed["unconfirmed_duplicate"] = True
+        res.detail += (f"; the real server answered with an error ({error!r}), so a second change is NOT confirmed and not ruled out: "
+                       "check the server's data")
+        if before not in PROBLEM:
+            res.verdict = "UNCONFIRMED_DUPLICATE"
+        return res
+    accepted = [e for e in answered if not e.get("reply_failed")]
+    if not answered:
+        res.detail += " (counted from the calls sent)"
+    elif len(accepted) > 1:
+        res.detail += (f"; the real server answered {len(accepted)} of them without an error (last: {accepted[-1].get('reply', '')!r}); "
+                       "check its data to see what changed")
     res.verdict = "DUPLICATE"
     return res
 

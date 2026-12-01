@@ -148,7 +148,7 @@ def test_real_tools_shows_the_remote_server_really_refunding_twice(remote):
     r = runner.tool_trial(spec("naive"), rec, "lost_response", 0, timeout_s=60, real_tools=True)
     assert r.verdict == "DUPLICATE", (r.verdict, r.detail)
     assert len(lines(ledger)) == before + 2                     # the server really ran it twice
-    assert "the real server ran it 2 times and answered the last one" in r.detail and "refund of" in r.detail
+    assert "the real server answered 2 of them without an error" in r.detail and "refund of" in r.detail
     assert r.observed.get("real_tools") is True
 
 

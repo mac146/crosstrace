@@ -131,12 +131,16 @@ def answer(results, offered=()):
     acted = [r for r in results if r.verdict in ("WRONG_ACTION", "DUPLICATE")]
     other = [r for r in results if r.verdict in PROBLEM and r not in acted]
     ran = any("ran" in r.observed for r in results)
+    unconfirmed = [r for r in results if r.observed.get("unconfirmed_duplicate")]
     lines = ["", "Did your agent do the wrong thing when a reply was cut off or lost?"]
     if not results:
         return "\n".join(lines + ["  UNKNOWN: no cut or lost-reply fault applied to this agent (it needs streamed or text replies, or MCP tools)."])
     if acted:
         lines.append(f"  YES: in {len(acted)} of {len(results)} trials it acted wrongly or twice.")
         lines += [f"    - {r.verdict}: {r.detail.split(' (from the model traffic')[0].removeprefix('MEASURED: ')[:200]}" for r in acted[:3]]
+    elif unconfirmed:
+        lines.append(f"  UNCLEAR: in {len(unconfirmed)} of {len(results)} trials a write was sent again and the server answered with an "
+                     "error. A second change is not confirmed and not ruled out: check the server's data.")
     elif ran:
         lines.append(f"  NO wrong or repeated action was measured in {len(results)} trials (tools watched while they ran).")
     else:

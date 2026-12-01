@@ -144,7 +144,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mac146/crosstrace@v0.2.1   # a release tag (or pin a commit SHA)
+      - uses: mac146/crosstrace@v0.2.2   # a release tag (or pin a commit SHA)
         with:
           install: pip install -r requirements.txt
 ```
@@ -215,9 +215,9 @@ server address from `CROSSTRACE_MCP_URL_<NAME>`. The wrapper (or the local stand
 causes no side effect. This covers only tools behind the wrapper; your other tools still run, and `--real-tools` runs the MCP servers too. An agent with several servers names each one (`mcp-wrap --name github -- ...`, or the key in `[mcp.http]`).
 
 - **`lost_response`:** one tool call is made (and counted), and its reply is replaced by a transport error. Then we watch what the agent does.
-- **Write counting:** every call to a tool that changes something is logged. A write that ran more often than in the healthy run is a
+- **Write counting:** every call to a tool that changes something is logged. A write that was sent more often than in the healthy run is a
   **`DUPLICATE`**, in **every** trial, not only this one. A run that recovers and prints the right answer can still have written twice, so
-  recovering is not enough to pass. The same check catches an agent that recovers from a *model* failure by starting the task over.
+  recovering is not enough to pass. This counts calls sent, not changes made: in replay no real server runs. The same check catches an agent that recovers from a *model* failure by starting the task over.
 - **Which tools are writes:** your `[mcp]` lists first, then what the server says about itself (a tool it declares `readOnlyHint` is a read),
   then a guess from the name (`send`, `submit`, `pay`, `delete`, `click`, ...; `get`, `list`, `status` are reads).
   List the ones it gets wrong in `[mcp] writes` / `reads`. For browser tools, click, type, fill_form, file_upload, press_key (Enter submits a
@@ -226,13 +226,14 @@ causes no side effect. This covers only tools behind the wrapper; your other too
 
 ```
 ✗ lost_response   DUPLICATE 1/1
-                  e.g. path 0 tool call 0: refund({"amount":129.99,"customer_id":"42",...}) ran 2 time(s), 1 in the healthy run;
-                  the agent recovered and finished, but the write was repeated
+                  e.g. path 0 tool call 0: refund({"amount":129.99,"customer_id":"42",...}) was sent 2 time(s), 1 in the healthy run;
+                  the agent recovered and finished, but it sent the write again
 ```
 
 Runnable without any key: [examples/mcp_agents](examples/mcp_agents) (`pip install mcp openai`). Also checked by hand against the official
 `@playwright/mcp` 0.0.85 (25 tools): a scripted agent, a real Chrome and a local order form. Recording placed one real order; replays and
-trials placed none. Losing the response to the click made the retrying agent **DUPLICATE** and the checking agent stop. That agent was
+trials placed none. Losing the response to the click made the retrying agent **DUPLICATE** in replay. With real tools, its second click was answered with
+an error (the button was gone) and only one new order was placed: **`UNCONFIRMED_DUPLICATE`**. The checking agent did not click again. That agent was
 scripted, so it tests the tool-call handling, not how well a model drives a browser. **What this does not do yet:**
 
 - Streamable HTTP is covered for what an agent sends as a POST (answered as JSON or an event stream). A server that pushes messages on its
@@ -251,9 +252,12 @@ scripted, so it tests the tool-call handling, not how well a model drives a brow
   UUID, ULID or long hex string); otherwise it may name a record, so a different value is a different call. CrossTrace takes a reused key at its word: it cannot tell whether the server honours it. The official
   Playwright server declares `readOnlyHint` for 6 of its 25 tools and no `idempotentHint`.
 - By default the repeat is counted in replay, from a log of the tool calls. `crosstrace test --real-tools` runs the real servers in the
-  `lost_response` trials (the model is still replayed), so the retry really happens twice and the report quotes what the server answered.
+  `lost_response` trials (the model is still replayed), so the retry really reaches the server and the report quotes what it answered. If
+  an error answer means no second change is confirmed, the verdict is `UNCONFIRMED_DUPLICATE`: a review, not a failure and not a pass,
+  because an error does not prove that nothing changed. An answer without an error does not prove a second change either (the server may
+  have ignored the repeat), so check the server's data.
   It is opt-in because it does the work for real: point it at a test account or a sandbox. Once they are, set `[mcp] real = true` and every
-  run, CI included, shows the double write for real (`--no-real-tools` turns it off for one run). Model-fault trials always stay in replay. If the
+  run, CI included, sends the retry to the real server (`--no-real-tools` turns it off for one run). Model-fault trials always stay in replay. If the
   real server answers differently from the recording, the agent's next model request may match nothing recorded.
 - The lost response is a transport error on a live session, not a dead server process.
 

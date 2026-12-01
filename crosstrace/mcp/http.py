@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 
-from crosstrace.mcp.ledger import reply_text
+from crosstrace.mcp.ledger import reply_failed, reply_text
 from crosstrace.mcp.wrap import Replayer, _append
 
 DROP = {"host", "content-length", "connection", "accept-encoding", "transfer-encoding", "keep-alive", "content-encoding"}
@@ -165,7 +165,8 @@ class McpHttp:
                                                                "error": a.get("error"), "server": owner.name})
                         elif m["id"] in infos:
                             if owner.ctl.get("ledger"):
-                                _append(owner.ctl["ledger"], {"seq": infos[m["id"]]["index"], "server": owner.name, "reply": reply_text(a)})
+                                _append(owner.ctl["ledger"], {"seq": infos[m["id"]]["index"], "server": owner.name, "reply": reply_text(a),
+                                                                       "reply_failed": reply_failed(a)})
                             lost = lost or infos[m["id"]]["faulted"]
                 if lost:
                     return self._lose()

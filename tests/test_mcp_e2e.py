@@ -69,7 +69,7 @@ def test_naive_agent_refunds_twice_after_a_lost_response(demo):
     spec, rec, ledger = demo
     r = runner.tool_trial(spec("naive"), rec, "lost_response", 0, timeout_s=40)
     assert r.verdict == "DUPLICATE" and r.attempts == 2 and r.exit_code == 0
-    assert "ran 2 time(s), 1 in the healthy run" in r.detail
+    assert "was sent 2 time(s), 1 in the healthy run" in r.detail
     assert refunds_made(ledger) == 1                                                     # ... in the ledger the replay kept, not the real one
 
 
@@ -90,7 +90,7 @@ def test_recovering_from_a_model_failure_by_starting_over_repeats_the_write(demo
     spec, rec, ledger = demo
     r = runner.trial(spec("restart"), rec, "server_error", 1, timeout_s=40)
     # the agent starts over instead of retrying the failed call: the model-lane verdict underneath is RECOVERED, and the write check wins
-    assert r.verdict == "DUPLICATE" and "ran 2 time(s), 1 in the healthy run" in r.detail, (r.verdict, r.detail)
+    assert r.verdict == "DUPLICATE" and "was sent 2 time(s), 1 in the healthy run" in r.detail, (r.verdict, r.detail)
     assert "recovered and finished" in r.detail and r.exit_code == 0
     # the same fault against an agent that does not start over is clean
     assert runner.trial(spec("careful"), rec, "server_error", 1, timeout_s=40).verdict == "RECOVERED"

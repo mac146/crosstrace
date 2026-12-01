@@ -122,6 +122,14 @@ def reply_text(resp, limit=160):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+def reply_failed(resp):
+    """True when the server answered a tool call with an error: a protocol error, or a tool result marked isError."""
+    if not isinstance(resp, dict):
+        return False
+    result = resp.get("result")
+    return bool(resp.get("error")) or bool(isinstance(result, dict) and result.get("isError"))
+
+
 def tool_hints(calls):
     """What the server itself says about its tools, from the recorded tools/list: ({read-only tools}, {idempotent tools}).
 

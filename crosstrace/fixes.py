@@ -107,6 +107,10 @@ def advice(verdict, fault, requests=None, sdk=None):
             return out
         return ["do not catch broad exceptions around model or tool calls and carry on; retry, or stop with a clear error",
                 "if the agent must continue, tell the model explicitly that the step failed instead of passing empty or partial data"]
+    if verdict == "UNCONFIRMED_DUPLICATE":
+        return ["the write was sent again and the server answered with an error: check its data to see how many changes were made",
+                "do not count on that error: before retrying a write, check its state with a read tool, or reuse an idempotency key the "
+                "server honours"]
     if verdict == "DUPLICATE":
         return ["do not blindly retry a tool that changes something: when its response is lost you cannot know whether it ran",
                 "before retrying, check the state with a read tool (an order status, a sent-mail list, the page after a submit); retry only "

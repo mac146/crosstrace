@@ -156,7 +156,7 @@ class McpRun:
                 out.append(e)
                 by[(e.get("server"), e["seq"])] = e
             elif (e.get("server"), e["seq"]) in by:
-                by[(e.get("server"), e["seq"])]["reply"] = e["reply"]
+                by[(e.get("server"), e["seq"])].update(reply=e["reply"], reply_failed=e.get("reply_failed", False))
         return out
 
     def recorded(self):
