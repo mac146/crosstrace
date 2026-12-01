@@ -225,12 +225,12 @@
 
   <section class="s" id="tools">
     <div class="k">Tool calls</div>
-    <h2>The tool ran. The reply was lost. <span>The agent did it again.</span></h2>
+    <h2>The tool ran. The reply was lost. <span>The agent sent it again.</span></h2>
     <p class="sub">For MCP servers over stdio or HTTP, CrossTrace loses the reply to one tool call and counts every write the agent makes afterwards. In a test run the real server is never called.</p>
     <div class="spec" style="margin-top:44px">
       <div class="row"><div class="lab">The agent called<small>a refund tool</small></div><div class="val sm">refund(customer 42, 129.99)</div></div>
       <div class="row"><div class="lab">The reply was lost<small>the tool had already run</small></div><div class="val sm">Connection closed<span class="cut"></span></div></div>
-      <div class="row"><div class="lab">The agent retried<small>right answer, exit code 0</small></div><div class="val sm bad">refund ran 2 times<span class="badge">Duplicate</span></div></div>
+      <div class="row"><div class="lab">The agent retried<small>right answer, exit code 0</small></div><div class="val sm bad">refund sent 2 times<span class="badge">Duplicate</span></div></div>
     </div>
   </section>
 
@@ -243,7 +243,7 @@
       <tr><td>tool_args_cut</td><td>A tool call&rsquo;s JSON cut halfway</td><td><span class="tag">WRONG_ACTION</span> a tool really ran with a cut value</td></tr>
       <tr><td>stream_stall</td><td>Connection open, nothing arrives</td><td><span class="tag">HANG</span> never finished in the budget</td></tr>
       <tr><td>rate_limit, overloaded</td><td>429 with Retry-After, or an overloaded API</td><td><span class="tag">IGNORED_RETRY_AFTER</span><span class="tag">RETRY_STORM</span></td></tr>
-      <tr><td>lost_response (MCP)</td><td>A tool ran, but its reply never arrives</td><td><span class="tag">DUPLICATE</span> a write that ran twice</td></tr>
+      <tr><td>lost_response (MCP)</td><td>A tool ran, but its reply never arrives</td><td><span class="tag">DUPLICATE</span> a write sent again after the lost reply</td></tr>
     </table></div>
     <p class="sub">A verdict fails a build only when it rests on something measured. Where CrossTrace can only guess intent from a request&rsquo;s shape, it shows the facts for review.</p>
   </section>
@@ -268,7 +268,7 @@
       <details><summary>Does it need my API key?</summary><p>Only to record the one healthy run. Replay is offline and free, and CI needs no key. An optional <span class="mono">--live</span> flag lets a real model answer an agent&rsquo;s re-prompt with your own key; the agent never sees it.</p></details>
       <details><summary>Does it judge whether my agent&rsquo;s answer is right?</summary><p>No. It judges how your agent reacts to a failure: retry, stop with an error, or carry on. It uses no LLM judge, so the same trial gives the same verdict every time.</p></details>
       <details><summary>Will it work with my framework?</summary><p>Any agent that reads <span class="mono">OPENAI_BASE_URL</span> or <span class="mono">ANTHROPIC_BASE_URL</span>, which the major SDKs and frameworks do. It does not yet cover agents with a hard-coded https address or that go through an HTTPS proxy.</p></details>
-      <details><summary>Is it safe for tools that change things?</summary><p>In a test run the real MCP server is never started or called, so a test can&rsquo;t cause a side effect. A tool that ran twice is reported as a DUPLICATE. For proof against a real server, opt in with <span class="mono">--real-tools</span> and use a sandbox.</p></details>
+      <details><summary>Is it safe for tools that change things?</summary><p>In a test run the real MCP server is never started or called, so a test can&rsquo;t cause a side effect. A write that was sent again is reported as a DUPLICATE: it counts calls sent, not changes made. For the real server&rsquo;s answers, opt in with <span class="mono">--real-tools</span> and use a sandbox; a repeat the real server rejected is then shown as UNCONFIRMED_DUPLICATE, for you to check against its data.</p></details>
       <details><summary>What does it cost?</summary><p>Nothing. It&rsquo;s MIT-licensed and runs on your machine and in your CI. It&rsquo;s v0.1, built by one person, and wrong verdicts are the most useful thing you can report.</p></details>
     </div>
   </section>
