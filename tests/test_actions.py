@@ -132,3 +132,18 @@ def test_a_shared_dispatcher_is_not_labelled_as_one_of_its_tools():
     got = actions.watch_list(["refund", "send"], {"refund": "execute", "send": "execute"})
     assert got == {"execute": "refund|send"}                    # before: the last tool silently won
 
+
+def test_a_tool_run_again_under_a_new_idempotency_key_is_a_duplicate():
+    def paid(key):
+        return row("send_payment", amount=5, idempotency_key=key)
+
+    # the two healthy replays make their own keys: the tool must still be watched
+    healthy = actions.baseline([paid("a")], [paid("b")])
+    assert healthy == [paid("a")]
+    same = actions.judge(result("RECOVERED", "none"), healthy, [paid("c"), paid("c")])
+    assert same.verdict == "RECOVERED"
+    new = actions.judge(result("RECOVERED", "none"), healthy, [paid("c"), paid("d")])
+    assert new.verdict == "DUPLICATE" and "NEW idempotency key" in new.detail
+    other = actions.judge(result("RECOVERED", "none"), healthy, [row("send_payment", amount=500, idempotency_key="c")])
+    assert other.verdict == "WRONG_ACTION"
+

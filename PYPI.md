@@ -7,6 +7,10 @@ reply cut at the token limit. For every failure it tells you what your agent did
 Your agent needs no code changes. It only has to read its provider base URL from the environment (the OpenAI and Anthropic SDKs, LangChain,
 LangGraph, LiteLLM, pydantic-ai, the OpenAI Agents SDK and the Vercel AI SDK all do).
 
+**Warning: your tools really run.** CrossTrace replays the model, not your code. In `record`, `test` and `check`, your agent and its tools
+run for real, many times (only MCP tools behind `crosstrace mcp-wrap` are answered from the recording in `test`, unless you turn on real
+tools). Use test accounts, sandboxes and throwaway data only. Never live keys or real records.
+
 ```bash
 pip install crosstrace
 crosstrace init --command "python agent.py {input}"
@@ -29,7 +33,7 @@ calls (the model asked for order 42, the agent looked up order 4, no error); a s
 It also tests MCP tool calls over stdio: when a tool succeeded but its response was lost, a retry can repeat a write (a second email, a second
 form submit). CrossTrace counts writes after recovery and reports `DUPLICATE`.
 
-Early (v0.1), open source (MIT).
+Early (v0.2), open source (MIT).
 
 - Source, full README and examples: https://github.com/mac146/crosstrace
 - Short version with an animated walkthrough: https://crosstrace-site.vercel.app/

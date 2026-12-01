@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from crosstrace import config as C, runner
-from crosstrace.mcp.ledger import args_key, effective_lists, excess_writes, is_write, tool_calls, tool_hints
+from crosstrace.mcp.ledger import args_key, effective_lists, excess_writes, is_write, same_call, split_key, tool_calls, tool_hints
 from crosstrace.mcp.verdict import classify_tool, write_check
 from crosstrace.mcp.wrap import ENV, Replayer
 from crosstrace.proxy.faults import CATALOG, TOOL_FAULTS, make_fault
@@ -329,7 +329,6 @@ def test_lost_response_is_planned_at_every_recorded_tool_call_and_only_there():
 
 
 def test_a_repeat_that_carries_an_idempotency_key_is_not_a_duplicate():
-    from crosstrace.mcp.ledger import carries_idempotency_key
     keyed = {"order": 7, "idempotency_key": "abc-1"}
     calls = [{"method": "tools/call", "params": {"name": "refund", "arguments": keyed}, "result": {}, "error": None}]
 
@@ -341,5 +340,70 @@ def test_a_repeat_that_carries_an_idempotency_key_is_not_a_duplicate():
     plain = {"order": 7}
     assert excess_writes([{"method": "tools/call", "params": {"name": "refund", "arguments": plain}, "result": {}, "error": None}],
                          run(plain, 2)) != []
-    assert carries_idempotency_key(args_key({"requestId": "x"})) and carries_idempotency_key(args_key({"Idempotency-Key": "x"}))
-    assert not carries_idempotency_key(args_key({"idempotency_key": ""})) and not carries_idempotency_key(args_key({"note": {"request_id": "x"}}))
+    assert split_key(args_key({"requestId": "x"}))[1] and split_key(args_key({"Idempotency-Key": "x"}))[1]
+    assert not split_key(args_key({"idempotency_key": ""}))[1] and not split_key(args_key({"note": {"request_id": "x"}}))[1]
+
+
+def keyed(key=None, **more):
+    return args_key({"order": 7, **({"idempotency_key": key} if key else {}), **more})
+
+
+def entries(*keys):
+    return [{"seq": i, "tool": "refund", "args_key": k, "write": True, "faulted": i == 0, "attempt": 1, "unrecorded": False}
+            for i, k in enumerate(keys)]
+
+
+def healthy(*keys):
+    return [{"method": "tools/call", "params": {"name": "refund", "arguments": json.loads(k)}, "result": {}, "error": None} for k in keys]
+
+
+def test_a_retry_with_a_new_idempotency_key_is_a_duplicate():
+    assert excess_writes(healthy(keyed("k1")), entries(keyed("k1"), keyed("k2"))) == [("refund", keyed("k2"), 1, 2)]
+    res = write_check(TrialResult(path=0, fault="lost_response", at=0, verdict="RECOVERED"), healthy(keyed("k1")),
+                      entries(keyed("k1"), keyed("k2")))
+    assert res.verdict == "DUPLICATE" and "NEW idempotency key" in res.detail and res.observed["new_idempotency_key"]
+
+
+def test_a_key_that_differs_from_the_recording_but_is_reused_is_not_a_duplicate():
+    # apps make a fresh key per run: what matters is that the retry reuses this run's key
+    assert excess_writes(healthy(keyed("recorded")), entries(keyed("fresh"), keyed("fresh"))) == []
+
+
+def test_dropping_the_key_on_a_retry_is_a_duplicate():
+    assert excess_writes(healthy(keyed("k1")), entries(keyed("k1"), keyed())) != []
+
+
+def test_two_healthy_operations_with_their_own_keys_stay_two():
+    assert excess_writes(healthy(keyed("a"), keyed("b")), entries(keyed("c"), keyed("d"))) == []
+
+
+def test_a_per_attempt_request_id_does_not_override_a_real_key():
+    ids = [f"3f2b8c1e-0d4a-4e7b-9a51-6c2f8d1b7e0{i}" for i in range(3)]
+    got = entries(keyed("k1", request_id=ids[1]), keyed("k1", request_id=ids[2]))
+    assert excess_writes(healthy(keyed("k1", request_id=ids[0])), got) == []
+
+
+def test_a_request_id_that_names_a_record_stays_part_of_the_call():
+    one, two = keyed(request_id="REQ-1"), keyed(request_id="REQ-2")
+    assert same_call(one) != same_call(two)
+    assert excess_writes(healthy(one), entries(two)) == [("refund", two, 0, 1)]      # the wrong record
+    assert excess_writes(healthy(one), entries(one, one)) == []                       # reused: it may be the server's dedupe key
+
+
+def test_a_generated_request_id_that_changes_on_retry_is_a_duplicate():
+    a, b = keyed(request_id="req_9f86d081884c7d65"), keyed(request_id="req_60303ae22b998861")
+    assert same_call(a) == same_call(b)
+    assert excess_writes(healthy(a), entries(a, b)) != []
+    assert excess_writes(healthy(a), entries(b, b)) == []
+
+
+def test_the_replayer_knows_a_retry_with_a_new_key_is_the_same_call(tmp_path):
+    calls = healthy(keyed("recorded"))
+    calls[0]["result"] = {"content": [{"type": "text", "text": "issued"}]}
+    r, ledger = replayer({"name": "lost_response", "at": 0, "how": "error"}, calls=calls, tmp=tmp_path)
+    assert r.handle(call(1, "refund", {"order": 7, "idempotency_key": "k1"}))[0]["error"]["message"] == "Connection closed"
+    assert r.handle(call(2, "refund", {"order": 7, "idempotency_key": "k2"}))[0]["result"] == calls[0]["result"]
+    rows = read_ledger(ledger)
+    assert [e["attempt"] for e in rows] == [1, 2] and not any(e["unrecorded"] for e in rows)
+    res = classify_tool("lost_response", 0, calls, rows, 0, "done", False, "done")
+    assert res.verdict == "DUPLICATE" and res.attempts == 2

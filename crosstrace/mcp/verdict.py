@@ -4,7 +4,7 @@ The write check runs on every trial, not only tool faults. A run that recovers f
 and still print the right answer; recovering is not enough to pass.
 """
 
-from crosstrace.mcp.ledger import excess_writes
+from crosstrace.mcp.ledger import excess_writes, new_key_used, same_call
 from crosstrace.verdict import TrialResult, same_output
 
 
@@ -20,12 +20,16 @@ def write_check(res, calls, ledger, writes=(), reads=(), idempotent=()):
         return res
     tool, key, expected, got = max(extra, key=lambda e: e[3] - e[2])
     # a run against the real server saw it answer the repeat: that is the evidence the double write is real, not only counted
-    answers = [e["reply"] for e in ledger if e.get("write") and (e["tool"], e["args_key"]) == (tool, key) and e.get("reply")]
+    repeats = [e for e in ledger if e.get("write") and (e["tool"], same_call(e["args_key"])) == (tool, same_call(key))]
+    answers = [e["reply"] for e in repeats if e.get("reply")]
     before = res.verdict
     new = "a write the healthy run never made" if expected == 0 else f"{expected} in the healthy run"
     res.detail = (f"{_show(tool, key)} ran {got} time(s), {new}"
                   + ("; the agent recovered and finished, but the write was repeated" if before in ("RECOVERED", "RECOVERED_DIFFERENT")
                      else f"; the run otherwise ended as {before}"))
+    if new_key_used([e["args_key"] for e in repeats]):
+        res.detail += "; a repeat carried a NEW idempotency key, so the server cannot know it is the same request"
+        res.observed["new_idempotency_key"] = True
     if len(answers) > 1:
         res.detail += f"; the real server ran it {len(answers)} times and answered the last one: {answers[-1]!r}"
         res.observed["real_tools"] = True
@@ -40,9 +44,9 @@ def classify_tool(fault, at, calls, ledger, exit_code, stdout, hang, healthy_std
     if lost is None:
         res.verdict, res.detail = "NOT_REACHED", f"the agent never made tool call {at}"
         return res
-    key = (lost["tool"], lost["args_key"])
-    res.attempts = sum(1 for e in ledger if (e["tool"], e["args_key"]) == key and e.get("server") == lost.get("server"))
-    name = _show(*key)
+    key = (lost["tool"], same_call(lost["args_key"]))
+    res.attempts = sum(1 for e in ledger if (e["tool"], same_call(e["args_key"])) == key and e.get("server") == lost.get("server"))
+    name = _show(lost["tool"], lost["args_key"])
     if hang:
         res.verdict, res.detail = "HANG", f"no exit within the budget after the response to {name} was lost"
     elif exit_code != 0:

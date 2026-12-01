@@ -13,6 +13,7 @@ import random
 import sys
 import time
 
+import httpx
 import openai
 from openai import OpenAI
 
@@ -47,6 +48,11 @@ class IncompleteStream(Exception):
     pass
 
 
+# The openai SDK wraps errors that happen before a reply starts. A stall or a lost connection while a stream is being read reaches the
+# caller as the raw httpx error, so an agent that catches only openai errors never retries it.
+TRANSIENT = (openai.APIConnectionError, IncompleteStream, httpx.TransportError)
+
+
 def stream_text(client, messages, cfg):
     asked = 0
     while True:
@@ -75,7 +81,7 @@ def with_retry(fn, cfg):
     while True:
         try:
             return fn()
-        except (openai.APIError, IncompleteStream) as e:
+        except (openai.APIError, IncompleteStream, httpx.TransportError) as e:
             tries += 1
             mode = cfg["own_retry"]
             if mode == "storm" and tries < 30:
@@ -85,7 +91,7 @@ def with_retry(fn, cfg):
             if mode == "all_slow" and tries < 3:
                 time.sleep(2.5)
                 continue
-            if mode == "transient_once" and tries < 2 and isinstance(e, (openai.APIConnectionError, IncompleteStream)):
+            if mode == "transient_once" and tries < 2 and isinstance(e, TRANSIENT):
                 continue
             raise
 

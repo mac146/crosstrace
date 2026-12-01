@@ -6,6 +6,12 @@ failure it tells you what your agent did next. It runs in CI on every pull reque
 
 Your agent needs no code changes and no SDK. It runs as it is, with its real SDK and framework code paths.
 
+> **Warning: your tools really run.** CrossTrace replays the **model**, not your code. During `record`, `test` and `check`, your agent runs
+> for real, and so does every tool it calls in its own process or over a plain API: payments, emails, database writes, file changes.
+> `test` runs your agent many times, with faults. **Use test accounts, sandboxes and throwaway data only. Never live keys or real records.**
+> The one exception is tools behind the [MCP wrapper](#tool-calls-mcp-a-tool-that-ran-but-whose-reply-was-lost): in `test`, those are
+> answered from the recording unless you turn on real tools. In `record` they run for real too.
+
 **[crosstrace-site.vercel.app](https://crosstrace-site.vercel.app/)**: the short version, with an animated walkthrough.
 
 ## What it finds in a stock LangGraph agent
@@ -138,7 +144,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mac146/crosstrace@main     # pin this to a release tag or commit SHA
+      - uses: mac146/crosstrace@v0.2.1   # a release tag (or pin a commit SHA)
         with:
           install: pip install -r requirements.txt
 ```
@@ -189,7 +195,7 @@ Details: [docs/cli.md](docs/cli.md). Fault list: `crosstrace faults`.
 
 ## Status and limits
 
-Early (v0.1). Tested end to end on the example agents here and the SDK matrix above; not yet on anyone else's production agent. If you
+Early (v0.2). Tested end to end on the example agents here and the SDK matrix above; not yet on anyone else's production agent. If you
 try it on yours, an issue with what it found (or got wrong) is the most useful thing you can send.
 
 - Model calls: OpenAI chat completions and Responses, Anthropic Messages. Tool calls: MCP over stdio and streamable HTTP, see above.
@@ -205,8 +211,8 @@ card was charged, the form was submitted, the reply never reached the agent, and
 CrossTrace tests this for MCP servers over stdio and over streamable HTTP. For a stdio server, one change in your agent's MCP config:
 launch it as `crosstrace mcp-wrap -- <its usual command>`. For a remote server, list its URL in `[mcp.http]` and have the agent read its
 server address from `CROSSTRACE_MCP_URL_<NAME>`. The wrapper (or the local stand-in for the URL) records the tool calls in
-`crosstrace record`, and in `crosstrace test` it **replays them without starting or calling the real server**, so a test cannot cause a
-side effect. An agent with several servers names each one (`mcp-wrap --name github -- ...`, or the key in `[mcp.http]`).
+`crosstrace record`, and in `crosstrace test` it **replays them without starting or calling the real server**, so a replayed MCP call
+causes no side effect. This covers only tools behind the wrapper; your other tools still run, and `--real-tools` runs the MCP servers too. An agent with several servers names each one (`mcp-wrap --name github -- ...`, or the key in `[mcp.http]`).
 
 - **`lost_response`:** one tool call is made (and counted), and its reply is replaced by a transport error. Then we watch what the agent does.
 - **Write counting:** every call to a tool that changes something is logged. A write that ran more often than in the healthy run is a
@@ -238,9 +244,12 @@ scripted, so it tests the tool-call handling, not how well a model drives a brow
   environment, so pass it on (the example does).
 - Replay cannot answer a state check. An agent that asks a read tool "did it go through?" before retrying gets the recorded answer, or
   "not recorded", so it shows as stopping with an error, not as recovering safely.
-- A retry counts as a repeat unless the server declares the tool idempotent (`idempotentHint`) or the call carries an idempotency key as a
-  top-level argument (`idempotency_key`, `request_id`, `client_token` and similar). CrossTrace takes the key at its word: it cannot tell
-  whether the server honours it. The official Playwright server declares `readOnlyHint` for 6 of its 25 tools and no `idempotentHint`.
+- A retry counts as a repeat unless the server declares the tool idempotent (`idempotentHint`) or the retry reuses the same idempotency
+  key, sent as a top-level argument (`idempotency_key`, `request_id`, `client_token` and similar). **A retry with a new key counts as a
+  repeat**, because the server cannot know it is the same request. If a call has both an `idempotency_key` and a `request_id`, the
+  idempotency key decides. A `request_id` or `client_token` is ignored when comparing two calls only if its value looks machine-made (a
+  UUID, ULID or long hex string); otherwise it may name a record, so a different value is a different call. CrossTrace takes a reused key at its word: it cannot tell whether the server honours it. The official
+  Playwright server declares `readOnlyHint` for 6 of its 25 tools and no `idempotentHint`.
 - By default the repeat is counted in replay, from a log of the tool calls. `crosstrace test --real-tools` runs the real servers in the
   `lost_response` trials (the model is still replayed), so the retry really happens twice and the report quotes what the server answered.
   It is opt-in because it does the work for real: point it at a test account or a sandbox. Once they are, set `[mcp] real = true` and every

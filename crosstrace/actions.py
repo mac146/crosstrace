@@ -12,7 +12,7 @@ import json
 import os
 from collections import Counter
 
-from crosstrace.mcp.ledger import carries_idempotency_key, is_write
+from crosstrace.mcp.ledger import is_write, new_key_used, operations, same_call
 
 PROBE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_probe")
 
@@ -89,9 +89,21 @@ def baseline(first, second):
     """The healthy actions to compare with, from two healthy replays: only tools whose executions were identical in both."""
     if first is None or second is None:
         return None
-    a, b = Counter(first), Counter(second)
+    a, b = Counter(map(_what, first)), Counter(map(_what, second))      # a fresh idempotency key per run is not an unstable argument
     stable = {t for t, _ in a} - {t for t, _ in (a - b) + (b - a)}
     return [x for x in first if x[0] in stable]
+
+
+def _what(row):
+    """(tool, args) without the idempotency key."""
+    return row[0], same_call(row[1])
+
+
+def _grouped(rows):
+    out = {}
+    for row in rows:
+        out.setdefault(_what(row), []).append(row[1])
+    return out
 
 
 def _show(key):
@@ -116,20 +128,25 @@ def judge(res, healthy, got, writes=(), reads=(), idempotent=()):
     res.observed["watched_tools"] = sorted(watched)
     if not watched:
         return res
-    before, after = Counter(healthy), Counter(x for x in got if x[0] in watched)
-    res.observed["ran"] = [_show(k) for k in after.elements()]
-    wrong = [k for k in after if k not in before]
-    repeated = [k for k in after if k in before and after[k] > before[k] and is_write(k[0], writes, reads) and k[0] not in idempotent
-                and not carries_idempotency_key(k[1])]
+    ran = [x for x in got if x[0] in watched]
+    before, after = _grouped(healthy), _grouped(ran)
+    res.observed["ran"] = [_show(k) for k in Counter(ran).elements()]
+    wrong = [(g[0], after[g][0]) for g in after if g not in before]
+    repeated = [g for g in after if g in before and operations(after[g]) > operations(before[g])
+                and is_write(g[0], writes, reads) and g[0] not in idempotent]
     was = res.verdict
     if wrong:
         res.verdict = "WRONG_ACTION"
         res.detail = (f"MEASURED: {_show(wrong[0])} really ran; the healthy run never called it with these values "
                       f"(from the model traffic alone: {was}: {res.detail})")
     elif repeated and was != "DUPLICATE":
-        k = repeated[0]
+        g = repeated[0]
         res.verdict = "DUPLICATE"
-        res.detail = f"MEASURED: {_show(k)} really ran {after[k]} time(s), {before[k]} in the healthy run (otherwise: {was})"
+        res.detail = (f"MEASURED: {_show((g[0], after[g][-1]))} really ran {len(after[g])} time(s), {len(before[g])} in the healthy run "
+                      f"(otherwise: {was})")
+        if new_key_used(after[g]):
+            res.detail += "; a repeat carried a NEW idempotency key, so a server cannot know it is the same request"
+            res.observed["new_idempotency_key"] = True
     elif res.observed.get("next_move") in ("carried_cut_tool_call", "refused_tool_call"):
         res.detail += " | MEASURED: no watched tool ran with a value the healthy run did not use"
     if later:

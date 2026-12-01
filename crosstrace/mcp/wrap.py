@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 
-from crosstrace.mcp.ledger import args_key, call_key, is_write, reply_text
+from crosstrace.mcp.ledger import args_key, call_key, is_write, reply_text, same_call
 
 ENV = "CROSSTRACE_MCP"
 LOST = {"code": -32000, "message": "Connection closed"}        # what an MCP client reports when the transport dies under a request
@@ -64,7 +64,8 @@ class Replayer:
                 continue
             resp = {"error": c["error"]} if c.get("error") is not None else {"result": c.get("result")}
             if c.get("method") == "tools/call":
-                self.results.setdefault(call_key(c), []).append(resp)
+                tool, recorded_args = call_key(c)
+                self.results.setdefault((tool, same_call(recorded_args)), []).append(resp)
             else:
                 self.by_method.setdefault(c.get("method"), resp)
         self.arrivals = 0                               # tools/call arrivals so far, retries included
@@ -88,22 +89,23 @@ class Replayer:
         """Count one tools/call arrival, decide whether its response is the lost one, and write the ledger line. Returns what was decided."""
         p = msg.get("params") or {}
         name, key = p.get("name"), args_key(p.get("arguments"))
+        what = same_call(key)                           # a new idempotency key does not make it a different call
         index = self.arrivals
         self.arrivals += 1
         write = is_write(name, self.writes, self.reads)
         faulted, attempt = False, 1
-        if self.lost and self.lost[:2] == (name, key):          # the agent is calling again what it lost the response to
+        if self.lost and self.lost[:2] == (name, what):          # the agent is calling again what it lost the response to
             attempt, occ = 2, self.lost[2]
             if self.fault.get("persistent"):
                 faulted = True
             else:
                 self.lost = None
         else:
-            occ = self.seen.get((name, key), 0)
-            self.seen[(name, key)] = occ + 1
+            occ = self.seen.get((name, what), 0)
+            self.seen[(name, what)] = occ + 1
             if self.fault and self.fault.get("at") == index:
-                faulted, self.lost = True, (name, key, occ)
-        recorded = self.results.get((name, key), [])
+                faulted, self.lost = True, (name, what, occ)
+        recorded = self.results.get((name, what), [])
         resp = recorded[occ] if occ < len(recorded) else (recorded[-1] if recorded else None)
         if self.ctl.get("ledger"):
             _append(self.ctl["ledger"], {"seq": index, "server": self.name, "tool": name, "args_key": key, "write": write, "faulted": faulted,

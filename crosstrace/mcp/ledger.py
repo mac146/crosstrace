@@ -42,17 +42,53 @@ def args_key(arguments):
     return json.dumps(arguments or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-IDEMPOTENCY_FIELDS = {"idempotencykey", "idempotencytoken", "idempotencyid", "clienttoken", "requestid", "dedupekey", "deduplicationid", "clientrequestid"}
+# Argument names that carry an idempotency key. The first group says so by its name. The second is often used that way but is sometimes a
+# per-attempt tracing id, or the id of the record being acted on ("approve request REQ-2"). So it decides only when no argument of the
+# first group is there, and it stays part of what the call does unless its value looks machine-made.
+KEY_FIELDS = {"idempotencykey", "idempotencytoken", "idempotencyid", "dedupekey", "deduplicationid"}
+WEAK_KEY_FIELDS = {"clienttoken", "requestid", "clientrequestid"}
+IDEMPOTENCY_FIELDS = KEY_FIELDS | WEAK_KEY_FIELDS
+# a UUID, a ULID or a long hex string, with or without a word in front ("req_9f86d081884c7d65")
+GENERATED = re.compile(r"(?:[A-Za-z]+[-_:])?(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,}|[0-7][0-9A-HJKMNP-TV-Z]{25})")
 
 
-def carries_idempotency_key(key):
-    """True when the arguments (an args_key string) hold a non-empty idempotency key. The same call repeated with the same key is the retry
-    the pattern is made for: the server is meant to run it once. Only a top-level argument counts, matched ignoring case, '_' and '-'."""
+def split_key(key):
+    """(the arguments without their idempotency keys, the key's identity or None) for an args_key string. Only top-level arguments count,
+    matched ignoring case, '_' and '-'. An empty value is not a key. A weak field with a value that does not look machine-made can be
+    the key, but is also kept in the arguments: two different values may be two different records."""
     try:
         args = json.loads(key)
     except (TypeError, ValueError):
-        return False
-    return isinstance(args, dict) and any(re.sub(r"[_\-]", "", str(k)).lower() in IDEMPOTENCY_FIELDS and v not in (None, "", 0) for k, v in args.items())
+        return key, None
+    if not isinstance(args, dict):
+        return key, None
+    rest, strong, weak = {}, [], []
+    for k, v in args.items():
+        field = re.sub(r"[_\-]", "", str(k)).lower()
+        if field not in IDEMPOTENCY_FIELDS or (field in WEAK_KEY_FIELDS and not (isinstance(v, str) and GENERATED.fullmatch(v))):
+            rest[k] = v
+        if field in IDEMPOTENCY_FIELDS and v not in (None, "", 0):
+            (strong if field in KEY_FIELDS else weak).append((field, json.dumps(v, sort_keys=True)))
+    found = tuple(sorted(strong or weak))
+    return args_key(rest), found or None
+
+
+def same_call(key):
+    """What a call does, whatever idempotency key it carries: a retry with a new key is still the same call."""
+    return split_key(key)[0]
+
+
+def operations(keys):
+    """How many separate operations these calls (args_key strings with one same_call) ask a server for. Calls that share an idempotency key
+    are one operation, which is what the key is for (nothing here shows that the server honours it). Every call without a key is its own
+    operation, and so is every new key: a retry that makes up a fresh one asks the server to do the work again."""
+    found = [split_key(k)[1] for k in keys]
+    return len({i for i in found if i is not None}) + sum(1 for i in found if i is None)
+
+
+def new_key_used(keys):
+    """True when the same call was sent under more than one idempotency key."""
+    return len({split_key(k)[1] for k in keys} - {None}) > 1
 
 
 def tool_calls(calls):
@@ -116,13 +152,22 @@ def effective_lists(config, calls):
 
 
 def excess_writes(calls, ledger, writes=(), reads=(), idempotent=()):
-    """[(tool, args_key, expected, executed)] for every write that ran more often than in the healthy run (expected may be 0).
+    """[(tool, args_key, expected, executed)] for every write that was asked for more often than in the healthy run (expected may be 0).
 
-    A tool the server declares idempotent is skipped: running it again changes nothing. So is a call whose arguments carry an idempotency key:
-    repeating it with the same key is what the key is for (the report does not claim the server honours it)."""
+    `expected` and `executed` count operations (see `operations`): repeats under one idempotency key count once, a new key counts again.
+    A tool the server declares idempotent is skipped: running it again changes nothing. `args_key` is that of the last such call."""
     # counted per server: two servers may both have a tool called "send" with the same arguments
-    expected = Counter((c.get("server"),) + call_key(c) for c in tool_calls(calls)
-                       if is_write(call_key(c)[0], writes, reads) and call_key(c)[0] not in idempotent)
-    executed = Counter((e.get("server"), e["tool"], e["args_key"]) for e in ledger if e.get("write") and e["tool"] not in idempotent
-                       and not carries_idempotency_key(e["args_key"]))
-    return [(tool, key, expected.get((srv, tool, key), 0), n) for (srv, tool, key), n in executed.items() if n > expected.get((srv, tool, key), 0)]
+    expected, executed = {}, {}
+    for c in tool_calls(calls):
+        tool, key = call_key(c)
+        if is_write(tool, writes, reads) and tool not in idempotent:
+            expected.setdefault((c.get("server"), tool, same_call(key)), []).append(key)
+    for e in ledger:
+        if e.get("write") and e["tool"] not in idempotent:
+            executed.setdefault((e.get("server"), e["tool"], same_call(e["args_key"])), []).append(e["args_key"])
+    out = []
+    for group, keys in executed.items():
+        before, got = operations(expected.get(group, [])), operations(keys)
+        if got > before:
+            out.append((group[1], keys[-1], before, got))
+    return out
