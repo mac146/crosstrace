@@ -82,6 +82,9 @@ Every row is what CrossTrace reported after its verdicts were corrected against 
 | LlamaIndex (`FunctionAgent`) | no retry: a cut `get_order` call was rejected before running, but a cut tracking number **really ran** as `track_shipment(None)`; **printed a cut answer as complete** | hangs (no read timeout) | errors before the stream recovered |
 | smolagents (`ToolCallingAgent`, `stream_outputs=True`) | refused a cut tool call (argument validation) and told the model; **returned a cut final answer as the result** | hangs (no read timeout) | errors before the stream recovered; in its default non-streaming mode every HTTP error was handled |
 
+More frameworks, and what each does when an MCP write's reply is lost (CrewAI runs a refund twice by default; the OpenAI Agents SDK,
+LangChain and Vercel AI SDK do with their retry options on): [docs/failure-library.md](docs/failure-library.md).
+
 The timeout fixes were run, not assumed (with 10 seconds). In the three streamed agents (LangGraph, the Agents SDK, pydantic-ai) a stall in the middle of a stream is raised, not retried. LlamaIndex and smolagents were run on 2026-11-20 against their latest releases (llama-index-core 0.14.26, smolagents 1.26.0), recorded twice on separate runs with the same results.
 
 ## One command, one question

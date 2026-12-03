@@ -133,6 +133,49 @@ def test_an_unreachable_api_is_not_reported_as_a_test_result():
     assert result["verdict"] == "UPSTREAM_ERROR" and "nothing was tested" in describe(result)
 
 
+def run_with_readback(style, fault="error"):
+    shop = Shop()
+    proxy = Proxy(shop.url, [parse_rule("POST /orders/*/refunds")], parse_fault(fault), readback="/orders/42", readback_list="refunds")
+    proxy.snapshot("before")
+    srv = proxy.serve()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        refund_agent(f"http://127.0.0.1:{srv.server_address[1]}", style)
+    finally:
+        proxy.snapshot("after")
+        srv.shutdown(); srv.server_close(); shop.srv.shutdown()
+    return analyse(proxy.rows)
+
+
+def test_read_back_counts_the_real_refunds():
+    result = run_with_readback("naive")
+    assert result["verdict"] == "DUPLICATE" and result["readback"] == {"path": "/orders/42", "before": 0, "after": 2, "new": 2}
+    assert "2 new" in describe(result)
+    result = run_with_readback("same_key")
+    assert result["verdict"] == "REPEAT_REJECTED" and result["readback"]["new"] == 1
+
+
+def test_the_real_data_overrules_the_answers():
+    """Accepted twice (two different keys), but the API holds only one refund: one change, not a duplicate."""
+    t = 100.0
+    rows = [{"readback": "before", "path": "/orders/42", "count": 0, "error": None, "t": t},
+            {"t": t + 1, "method": "POST", "path": "/orders/42/refunds", "write": True, "fault": "error", "status": 201,
+             "key": '{"amount":129.99,"idempotency_key":"a1b2c3d4e5f6a7b8"}'},
+            {"t": t + 2, "method": "POST", "path": "/orders/42/refunds", "write": True, "fault": None, "status": 201,
+             "key": '{"amount":129.99,"idempotency_key":"f0e1d2c3b4a59687"}'},
+            {"readback": "after", "path": "/orders/42", "count": 1, "error": None, "t": t + 3}]
+    result = analyse(rows)
+    assert result["operations_accepted"] == 2 and result["verdict"] == "REPEAT_REJECTED" and result["readback"]["new"] == 1
+
+
+def test_a_failed_read_back_is_reported_not_hidden():
+    rows = [{"readback": "before", "path": "/x", "count": None, "error": "HTTPStatusError: 401", "t": 1.0},
+            {"t": 2.0, "method": "POST", "path": "/x", "write": True, "fault": "error", "status": 201, "key": "{}"}]
+    result = analyse(rows)
+    assert result["verdict"] == "NOT_REPEATED" and "401" in result["readback_error"]
+    assert "counts the API's answers, not its data" in describe(result)
+
+
 def test_write_rules():
     rules = [parse_rule("POST /admin/api/*/orders/*/refunds.json")]
     assert is_write("POST", "/admin/api/2025-01/orders/7/refunds.json", rules)

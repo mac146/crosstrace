@@ -120,8 +120,32 @@ crosstrace api-report api-ledger.jsonl
 | `NO_FAULT` | no write matched `--write` / `--at`, so nothing was tested | 2 |
 | `UPSTREAM_ERROR` | the faulted write never reached the real API (wrong `--upstream`, or it was down), so nothing was tested | 2 |
 
-The report counts what the API *answered*: an accepted answer is a strong sign of a second change, not proof of one, so check the API's
-data. One run is one trial: run the agent a few times, and with each `--fault`.
+Without read-back the report counts what the API *answered*: an accepted answer is a strong sign of a second change, not proof of one.
+
+**Read-back: let the real data decide.** Give a GET path that lists what the write creates, and the proxy counts it before the agent
+runs and again when you stop the proxy (Ctrl+C). The difference is the number of real changes, and it decides the verdict (two new
+items = `DUPLICATE`, even if the answers looked fine; one new item = not a duplicate, even if the API accepted the request twice).
+Credentials for the read-back come from an environment variable and are never written to the log.
+
+```bash
+crosstrace api-proxy --upstream https://api.example.com --write "POST /orders/*/refunds" \
+    --readback /orders/42/refunds --readback-list refunds --readback-header "Authorization=EXAMPLE_API_AUTH"
+```
+
+**Shopify preset** (a development store, refunds on one test order). It sets the write rule, the read-back of that order's refunds and
+the `X-Shopify-Access-Token` header from `SHOPIFY_ACCESS_TOKEN`:
+
+```bash
+export SHOPIFY_ACCESS_TOKEN=...            # an Admin API token of the development store
+crosstrace api-proxy --upstream https://my-dev-store.myshopify.com --shopify-order 1234567890 --fault error
+# point the agent's Shopify base URL at http://127.0.0.1:8787, ask it to refund order 1234567890 once, then Ctrl+C and:
+crosstrace api-report api-ledger.jsonl
+```
+
+`--shopify-version` sets the Admin API version used for the read-back (default `2025-10`). The preset was checked against a local
+Shopify-shaped server, not yet against a real store.
+
+One run is one trial: run the agent a few times, and with each `--fault`.
 
 ## Continuation: the run goes on past the fault
 

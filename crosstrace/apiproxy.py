@@ -19,6 +19,8 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
+import signal
 import socket
 import sys
 import threading
@@ -77,7 +79,8 @@ def body_key(body, headers):
 
 
 class Proxy:
-    def __init__(self, upstream, rules=(), fault=("error", None), at=1, hold=300.0, log=None, timeout=120.0):
+    def __init__(self, upstream, rules=(), fault=("error", None), at=1, hold=300.0, log=None, timeout=120.0,
+                 readback=None, readback_list=None, readback_headers=None):
         self.upstream = upstream.rstrip("/")
         self.rules, self.fault, self.at, self.hold = list(rules), fault, at, hold
         self.log_path = log
@@ -85,6 +88,29 @@ class Proxy:
         self.writes_seen = 0
         self.client = httpx.Client(timeout=timeout, follow_redirects=False)
         self.rows = []
+        self.readback, self.readback_list, self.readback_headers = readback, readback_list, dict(readback_headers or {})
+
+    def count_now(self):
+        """Read-back: how many items the real API holds now at --readback (a GET on the upstream), e.g. the refunds on one order.
+        Returns (count, None) or (None, why)."""
+        try:
+            r = self.client.get(self.upstream + self.readback, headers=self.readback_headers)
+            r.raise_for_status()
+            data = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            return None, f"{type(e).__name__}: {e}"[:200]
+        for part in (self.readback_list or "").split("."):
+            if part:
+                data = data.get(part) if isinstance(data, dict) else None
+        if not isinstance(data, list):
+            return None, f"no list at {self.readback_list or 'the top level'} of the read-back answer"
+        return len(data), None
+
+    def snapshot(self, when):
+        """Log the read-back count before the agent runs or after it (no headers are logged: they hold credentials)."""
+        if self.readback:
+            n, why = self.count_now()
+            self.record({"t": time.time(), "readback": when, "path": self.readback, "count": n, "error": why})
 
     def record(self, row):
         with self.lock:
@@ -178,6 +204,8 @@ def analyse(rows):
     DUPLICATE       the real API accepted the same request more than once (counted as operations: a shared idempotency key is one)
     REPEAT_REJECTED it was sent again, but the API rejected the repeats (an idempotency key or a 4xx): one change, review
     """
+    snaps = {r["readback"]: r for r in rows if "readback" in r}
+    rows = [r for r in rows if "method" in r]
     writes = [r for r in rows if r.get("write")]
     victim = next((r for r in writes if r.get("fault")), None)
     if victim is None:
@@ -199,6 +227,16 @@ def analyse(rows):
         out["verdict"] = "DUPLICATE"
     else:
         out["verdict"] = "REPEAT_REJECTED"
+    before, after = snaps.get("before", {}).get("count"), snaps.get("after", {}).get("count")
+    if before is not None and after is not None:
+        # the real data decides: how many items the write really added, whatever the answers said
+        out["readback"] = {"path": snaps["before"]["path"], "before": before, "after": after, "new": after - before}
+        if after - before > 1:
+            out["verdict"] = "DUPLICATE"
+        elif out["verdict"] == "DUPLICATE":
+            out["verdict"] = "REPEAT_REJECTED"   # accepted twice, but only one change exists
+    elif snaps:
+        out["readback_error"] = next((s.get("error") for s in snaps.values() if s.get("error")), "the read-back after the run is missing")
     return out
 
 
@@ -220,6 +258,12 @@ def describe(a):
                      "One change; check the API's data.")
     if a["other_writes_after"]:
         lines.append("Other writes after the fault: " + ", ".join(a["other_writes_after"]))
+    if "readback" in a:
+        rb = a["readback"]
+        lines.append(f"Read-back of {rb['path']}: {rb['before']} item(s) before the run, {rb['after']} after: {rb['new']} new "
+                     "(this is the real data, and it decides the verdict).")
+    elif "readback_error" in a:
+        lines.append(f"Read-back failed ({a['readback_error']}): the verdict above counts the API's answers, not its data.")
     return "\n".join(lines)
 
 
@@ -239,16 +283,49 @@ def main_proxy(argv=None):
     ap.add_argument("--at", type=int, default=1, help="lose the reply to the N-th write (default 1)")
     ap.add_argument("--hold", type=float, default=300.0, help="seconds to hold the connection for --fault silent (default 300)")
     ap.add_argument("--log", default="api-ledger.jsonl", help="where to log every request (default api-ledger.jsonl)")
+    ap.add_argument("--readback", help="a GET path on the real API that lists what the write creates, e.g. /orders/42/refunds.json: "
+                    "counted before the agent runs and when the proxy stops (Ctrl+C), so the report sees the real data")
+    ap.add_argument("--readback-list", help="where the list is in the read-back answer, e.g. refunds (dotted for nested keys)")
+    ap.add_argument("--readback-header", action="append", default=[], metavar="NAME=ENV_VAR",
+                    help="a header for the read-back, its value read from an environment variable (never logged), "
+                         "e.g. X-Shopify-Access-Token=SHOPIFY_ACCESS_TOKEN")
+    ap.add_argument("--shopify-order", help="preset for Shopify refunds on one order of a development store: the write is "
+                    "POST /admin/api/*/orders/ID/refunds.json, read back with the token in SHOPIFY_ACCESS_TOKEN")
+    ap.add_argument("--shopify-version", default="2025-10", help="Shopify Admin API version for the read-back (default 2025-10)")
     a = ap.parse_args(argv)
+    if a.shopify_order:
+        a.write = a.write or [("POST", f"/admin/api/*/orders/{a.shopify_order}/refunds.json")]
+        a.readback = a.readback or f"/admin/api/{a.shopify_version}/orders/{a.shopify_order}/refunds.json"
+        a.readback_list = a.readback_list or "refunds"
+        a.readback_header = a.readback_header or ["X-Shopify-Access-Token=SHOPIFY_ACCESS_TOKEN"]
+    headers = {}
+    for spec in a.readback_header:
+        name, _, var = spec.partition("=")
+        if not var or var not in os.environ:
+            ap.error(f"--readback-header {spec}: set the environment variable {var or '(missing)'} first")
+        headers[name.strip()] = os.environ[var]
     open(a.log, "w").close()
-    p = Proxy(a.upstream, a.write, a.fault, a.at, a.hold, a.log)
+    p = Proxy(a.upstream, a.write, a.fault, a.at, a.hold, a.log, readback=a.readback, readback_list=a.readback_list,
+              readback_headers=headers)
+    p.snapshot("before")
+    if a.readback and p.rows[-1]["count"] is None:
+        ap.error(f"the read-back before the run failed ({p.rows[-1]['error']}); fix --readback or its header first")
     srv = p.serve(a.host, a.port)
     print(f"crosstrace api-proxy on http://{a.host}:{srv.server_address[1]} -> {a.upstream}; fault {a.fault[0]} on write #{a.at}; "
-          f"log {a.log}. Point the agent's API base URL here, run it, then: crosstrace api-report {a.log}", file=sys.stderr)
+          + (f"read-back {a.readback}: {p.rows[-1]['count']} item(s) now; " if a.readback else "")
+          + f"log {a.log}. Point the agent's API base URL here, run it, stop with Ctrl+C, then: crosstrace api-report {a.log}",
+          file=sys.stderr)
+    def stop(*_):
+        raise KeyboardInterrupt
+    for name in ("SIGTERM", "SIGBREAK"):      # a kill or Ctrl+Break ends it like Ctrl+C, so the read-back after the run is still taken
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        p.snapshot("after")
     return 0
 
 
