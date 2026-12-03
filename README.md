@@ -147,7 +147,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mac146/crosstrace@v0.3.0   # a release tag (or pin a commit SHA)
+      - uses: mac146/crosstrace@v0.3.1   # a release tag (or pin a commit SHA)
         with:
           install: pip install -r requirements.txt
 ```
