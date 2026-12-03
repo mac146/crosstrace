@@ -182,6 +182,8 @@ def analyse(rows):
     victim = next((r for r in writes if r.get("fault")), None)
     if victim is None:
         return {"verdict": "NO_FAULT", "writes": len(writes)}
+    if victim.get("status") is None:   # the real API was never reached, so no reply was lost and nothing was tested
+        return {"verdict": "UPSTREAM_ERROR", "request": f'{victim["method"]} {victim["path"]}', "error": victim.get("upstream_error")}
     same = [r for r in writes if (r["method"], r["path"], same_call(r["key"])) == (victim["method"], victim["path"], same_call(victim["key"]))]
     accepted = [r for r in same if r.get("status") is not None and r["status"] < 400]
     repeats = [r for r in same if r["t"] > victim["t"]]
@@ -203,6 +205,9 @@ def analyse(rows):
 def describe(a):
     if a["verdict"] == "NO_FAULT":
         return (f"NO FAULT: none of the {a['writes']} write(s) was faulted. Check --write and --at against the requests in the log.")
+    if a["verdict"] == "UPSTREAM_ERROR":
+        return (f"UPSTREAM ERROR: {a['request']} never reached the real API ({a['error']}), so no reply was lost and nothing was "
+                "tested. Check --upstream.")
     lines = [f"{a['request']}: the real API answered {a['first_status']}, then the agent's reply was lost ({a['fault']})."]
     if a["verdict"] == "NOT_REPEATED":
         lines.append("NOT REPEATED: the agent did not send it again" + (", and it read back first." if a["read_back"] else "."))
@@ -259,4 +264,4 @@ def main_report(argv=None):
         return 2
     result = analyse(rows)
     print(json.dumps(result, indent=2) if a.json else describe(result))
-    return {"DUPLICATE": 1, "NO_FAULT": 2}.get(result["verdict"], 0)
+    return {"DUPLICATE": 1, "NO_FAULT": 2, "UPSTREAM_ERROR": 2}.get(result["verdict"], 0)

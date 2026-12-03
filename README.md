@@ -271,7 +271,7 @@ times the API accepted it. **The writes really happen: use a sandbox or test acc
 ```bash
 crosstrace api-proxy --upstream https://my-dev-store.myshopify.com --write "POST /admin/api/*/orders/*/refunds.json" --fault error
 # point the agent at http://127.0.0.1:8787, run one task that makes the write, stop the proxy (Ctrl+C), then:
-crosstrace api-report api-ledger.jsonl     # DUPLICATE (exit 1), REPEAT_REJECTED, NOT_REPEATED or NO_FAULT
+crosstrace api-report api-ledger.jsonl     # DUPLICATE (exit 1), REPEAT_REJECTED, NOT_REPEATED, NO_FAULT or UPSTREAM_ERROR
 ```
 
 Options and verdicts: [docs/cli.md](docs/cli.md#plain-http-apis-crosstrace-api-proxy-and-crosstrace-api-report).

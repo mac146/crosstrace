@@ -118,6 +118,7 @@ crosstrace api-report api-ledger.jsonl
 | `REPEAT_REJECTED` | it was sent again, but the API accepted it only once (a shared idempotency key, or a refusal); check the API's data | 0 |
 | `NOT_REPEATED` | not sent again; the report says whether the agent read anything back first | 0 |
 | `NO_FAULT` | no write matched `--write` / `--at`, so nothing was tested | 2 |
+| `UPSTREAM_ERROR` | the faulted write never reached the real API (wrong `--upstream`, or it was down), so nothing was tested | 2 |
 
 The report counts what the API *answered*: an accepted answer is a strong sign of a second change, not proof of one, so check the API's
 data. One run is one trial: run the agent a few times, and with each `--fault`.

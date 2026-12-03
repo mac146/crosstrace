@@ -119,6 +119,20 @@ def test_a_rule_that_matches_no_write_says_so():
     assert result["verdict"] == "NO_FAULT" and refunds == 1
 
 
+def test_an_unreachable_api_is_not_reported_as_a_test_result():
+    import socket
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()   # nothing listens here
+    proxy = Proxy(f"http://127.0.0.1:{port}", [parse_rule("POST /orders/*/refunds")], parse_fault("error"))
+    srv = proxy.serve()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        refund_agent(f"http://127.0.0.1:{srv.server_address[1]}", "naive")
+    finally:
+        srv.shutdown(); srv.server_close()
+    result = analyse(proxy.rows)
+    assert result["verdict"] == "UPSTREAM_ERROR" and "nothing was tested" in describe(result)
+
+
 def test_write_rules():
     rules = [parse_rule("POST /admin/api/*/orders/*/refunds.json")]
     assert is_write("POST", "/admin/api/2025-01/orders/7/refunds.json", rules)
