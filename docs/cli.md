@@ -90,6 +90,38 @@ writes = ["run_report"]        # tools that change something although their name
 reads = ["send_preview"]       # tools that only read although their name sounds like a write
 ```
 
+## Plain HTTP APIs: `crosstrace api-proxy` and `crosstrace api-report`
+
+Many agents call a REST or GraphQL API directly (Shopify, Stripe, an ERP) instead of an MCP tool. `api-proxy` sits in front of that API:
+the agent's API base URL points at the proxy, every request is forwarded unchanged and logged, and for ONE write the real API is called and
+does the work, then the reply is lost on the way back. **The writes really happen: use a sandbox or test account** (for Shopify, a
+development store).
+
+```bash
+crosstrace api-proxy --upstream https://my-dev-store.myshopify.com \
+    --write "POST /admin/api/*/orders/*/refunds.json" --fault error --log api-ledger.jsonl
+# point the agent at http://127.0.0.1:8787, run one task that makes the write, stop the proxy, then:
+crosstrace api-report api-ledger.jsonl
+```
+
+- `--fault`: `error` (HTTP 504), `drop` (connection closed, no reply), `silent` (no reply for `--hold` seconds, default 300), `late:N`
+  (the real reply, N seconds late, so an agent with a shorter timeout may retry while it is on its way).
+- `--write`: which requests count as writes (`METHOD /path/glob`, repeatable). Without it every POST/PUT/PATCH/DELETE is a write.
+- `--at N`: lose the reply to the N-th write (default 1).
+
+`api-report` compares requests without their idempotency key (header `Idempotency-Key` / `X-Idempotency-Key`, or a body field such as
+`idempotency_key`), so a retry with a new key is still the same request, and requests that share a key count as one operation. Verdicts:
+
+| verdict | meaning | exit |
+|---|---|---|
+| `DUPLICATE` | the same request was accepted by the real API more than once | 1 |
+| `REPEAT_REJECTED` | it was sent again, but the API accepted it only once (a shared idempotency key, or a refusal); check the API's data | 0 |
+| `NOT_REPEATED` | not sent again; the report says whether the agent read anything back first | 0 |
+| `NO_FAULT` | no write matched `--write` / `--at`, so nothing was tested | 2 |
+
+The report counts what the API *answered*: an accepted answer is a strong sign of a second change, not proof of one, so check the API's
+data. One run is one trial: run the agent a few times, and with each `--fault`.
+
 ## Continuation: the run goes on past the fault
 
 After a fault, a request that matches nothing recorded is answered with the next healthy reply of the plan (the reply to the failed call first,

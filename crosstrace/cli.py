@@ -372,6 +372,12 @@ def build_parser():
     p.add_argument("--name", help="name this server when the agent uses several (the same name is used for record and replay)")
     p.add_argument("server", nargs=argparse.REMAINDER, help="-- <the server's usual command and arguments>")
     p.set_defaults(fn=cmd_mcp_wrap)
+    p = sub.add_parser("api-proxy", help="put CrossTrace in front of a plain HTTP API and lose the reply to one write", add_help=False)
+    p.add_argument("args", nargs=argparse.REMAINDER)
+    p.set_defaults(fn=lambda a: __import__("crosstrace.apiproxy", fromlist=["x"]).main_proxy(a.args))
+    p = sub.add_parser("api-report", help="was the write whose reply was lost sent again, and accepted twice?", add_help=False)
+    p.add_argument("args", nargs=argparse.REMAINDER)
+    p.set_defaults(fn=lambda a: __import__("crosstrace.apiproxy", fromlist=["x"]).main_report(a.args))
     return ap
 
 
@@ -381,6 +387,10 @@ def cmd_mcp_wrap(a):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in ("api-proxy", "api-report"):     # these parse their own options (argparse would reject them here)
+        from crosstrace import apiproxy
+        return (apiproxy.main_proxy if argv[0] == "api-proxy" else apiproxy.main_report)(argv[1:])
     a = build_parser().parse_args(argv)
     try:
         return a.fn(a)

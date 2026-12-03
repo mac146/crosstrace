@@ -144,7 +144,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mac146/crosstrace@v0.2.2   # a release tag (or pin a commit SHA)
+      - uses: mac146/crosstrace@v0.3.0   # a release tag (or pin a commit SHA)
         with:
           install: pip install -r requirements.txt
 ```
@@ -260,6 +260,21 @@ scripted, so it tests the tool-call handling, not how well a model drives a brow
   run, CI included, sends the retry to the real server (`--no-real-tools` turns it off for one run). Model-fault trials always stay in replay. If the
   real server answers differently from the recording, the agent's next model request may match nothing recorded.
 - The lost response is a transport error on a live session, not a dead server process.
+
+## Agents that call an API directly (REST, GraphQL)
+
+Many agents call Shopify, Stripe or an ERP over plain HTTP instead of an MCP tool. Put `crosstrace api-proxy` in front of the API and point
+the agent's API base URL at it. Every request is forwarded and logged; for one write, the real API does the work and then the reply is lost
+(a 504, a dropped connection, no reply, or a late reply). `crosstrace api-report` then says whether the agent sent it again and how many
+times the API accepted it. **The writes really happen: use a sandbox or test account.**
+
+```bash
+crosstrace api-proxy --upstream https://my-dev-store.myshopify.com --write "POST /admin/api/*/orders/*/refunds.json" --fault error
+# point the agent at http://127.0.0.1:8787, run one task that makes the write, stop the proxy (Ctrl+C), then:
+crosstrace api-report api-ledger.jsonl     # DUPLICATE (exit 1), REPEAT_REJECTED, NOT_REPEATED or NO_FAULT
+```
+
+Options and verdicts: [docs/cli.md](docs/cli.md#plain-http-apis-crosstrace-api-proxy-and-crosstrace-api-report).
 
 ## Background
 
