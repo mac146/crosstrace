@@ -52,6 +52,20 @@ Each finding comes with the fix for the SDK it detected, and the exact command t
 These are not exotic faults. A clean cut without the final event is what a gateway produces when its upstream dies but it closes the
 response politely. The same behaviour shows up across SDKs: [what the OpenAI, Anthropic and Vercel SDKs do under each fault](docs/sdk-fault-table.md).
 
+## Bugs found in real projects
+
+The same two failures, a reply cut mid tool call and a write whose reply is lost, tried against open-source projects. Each was
+reproduced with a standalone script and reported upstream. Status as of 2026-12-04.
+
+| Project | What happened | Status |
+|---|---|---|
+| [CowAgent](https://github.com/zhayujie/CowAgent/issues/4198) | a cut-off `write` call was repaired and overwrote a file with partial content | **fixed**, [our PR merged](https://github.com/zhayujie/CowAgent/pull/4212) |
+| [OpenAI Agents SDK](https://github.com/openai/openai-agents-python/issues/6366) | with `max_retry_attempts` set, an MCP write whose reply was lost ran twice | [docs changed](https://github.com/openai/openai-agents-python/pull/6404) by OpenAI, crediting the report; issue open |
+| [Vercel AI SDK](https://github.com/vercel/ai/issues/25765) | with `maxRetries` set, an MCP write was sent again after a 5xx and ran twice | [our PR](https://github.com/vercel/ai/pull/25824) in review |
+| [DeerFlow](https://github.com/bytedance/deer-flow/issues/8900) | a stream that ended early made `write_file` overwrite a file with partial content | [our PR](https://github.com/bytedance/deer-flow/pull/8934) in review |
+| [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported |
+| [LangChain](https://github.com/langchain-ai/langchain/issues/42228) | `ToolRetryMiddleware` with its defaults retried an MCP write whose reply was lost, so it ran twice | reported |
+
 ## What really ran, not what the model traffic says
 
 Model traffic only shows what an agent *said* it called. For Python agents (3.12+), CrossTrace also records **which tool functions
