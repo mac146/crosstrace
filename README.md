@@ -213,7 +213,7 @@ Details: [docs/cli.md](docs/cli.md). Fault list: `crosstrace faults`.
 
 ## Status and limits
 
-Early (v0.2). Tested end to end on the example agents here and the SDK matrix above; not yet on anyone else's production agent. If you
+Early (v0.3). Tested end to end on the example agents here and the SDK matrix above; not yet on anyone else's production agent. If you
 try it on yours, an issue with what it found (or got wrong) is the most useful thing you can send.
 
 - Model calls: OpenAI chat completions and Responses, Anthropic Messages. Tool calls: MCP over stdio and streamable HTTP, see above.
