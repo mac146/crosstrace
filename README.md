@@ -60,7 +60,7 @@ reproduced with a standalone script and reported upstream. Status as of 2026-12-
 | Project | What happened | Status |
 |---|---|---|
 | [CowAgent](https://github.com/zhayujie/CowAgent/issues/4198) | a cut-off `write` call was repaired and overwrote a file with partial content | **fixed**, [our PR merged](https://github.com/zhayujie/CowAgent/pull/4212) |
-| [OpenAI Agents SDK](https://github.com/openai/openai-agents-python/issues/6366) | with `max_retry_attempts` set, an MCP write whose reply was lost ran twice | [docs changed](https://github.com/openai/openai-agents-python/pull/6404) by OpenAI, crediting the report; issue open |
+| [OpenAI Agents SDK](https://github.com/openai/openai-agents-python/issues/6366) | with `max_retry_attempts` set, an MCP write whose reply was lost ran twice | [docs changed](https://github.com/openai/openai-agents-python/pull/6404) by OpenAI, crediting the report; issue closed, retry behaviour unchanged |
 | [Vercel AI SDK](https://github.com/vercel/ai/issues/25765) | with `maxRetries` set, an MCP write was sent again after a 5xx and ran twice | [our PR](https://github.com/vercel/ai/pull/25824) in review |
 | [DeerFlow](https://github.com/bytedance/deer-flow/issues/8900) | a stream that ended early made `write_file` overwrite a file with partial content | **fixed**, [our PR merged](https://github.com/bytedance/deer-flow/pull/8934) |
 | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported |
