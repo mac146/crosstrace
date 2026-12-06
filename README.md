@@ -68,6 +68,7 @@ reproduced with a standalone script and reported upstream. Status as of 2026-12-
 | [Haystack](https://github.com/deepset-ai/haystack-core-integrations/issues/4400) | `MCPTool` over SSE (the older MCP transport) re-sent a write after a dropped connection, so it ran twice | reported |
 | [Langflow](https://github.com/langflow-ai/langflow/issues/16843) | the MCP stdio client re-ran a tool after the server died before replying, so a write ran twice | reported |
 | [Aden Hive](https://github.com/aden-hive/hive/issues/7563) | an MCP stdio call that outlived the timeout was re-sent after reconnect, so a write ran twice | reported |
+| [LlamaIndex](https://github.com/run-llama/llama_index/issues/24736) | `FunctionAgent` ran a tool from a stream cut mid-arguments, with the unfinished arguments dropped (a delete ran with its default `*`) | reported |
 
 ## What really ran, not what the model traffic says
 
