@@ -55,7 +55,7 @@ response politely. The same behaviour shows up across SDKs: [what the OpenAI, An
 ## Bugs found in real projects
 
 The same two failures, a reply cut mid tool call and a write whose reply is lost, tried against open-source projects. Each was
-reproduced with a standalone script and reported upstream. Status as of 2026-12-05.
+reproduced with a standalone script and reported upstream. Status as of 2026-12-06.
 
 | Project | What happened | Status |
 |---|---|---|
@@ -63,7 +63,7 @@ reproduced with a standalone script and reported upstream. Status as of 2026-12-
 | [OpenAI Agents SDK](https://github.com/openai/openai-agents-python/issues/6366) | with `max_retry_attempts` set, an MCP write whose reply was lost ran twice | [docs changed](https://github.com/openai/openai-agents-python/pull/6404) by OpenAI, crediting the report; issue closed, retry behaviour unchanged |
 | [Vercel AI SDK](https://github.com/vercel/ai/issues/25765) | with `maxRetries` set, an MCP write was sent again after a 5xx and ran twice | [our PR](https://github.com/vercel/ai/pull/25824) in review |
 | [DeerFlow](https://github.com/bytedance/deer-flow/issues/8900) | a stream that ended early made `write_file` overwrite a file with partial content | **fixed**, [our PR merged](https://github.com/bytedance/deer-flow/pull/8934) |
-| [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported |
+| [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported; closed as not planned |
 | [LangChain](https://github.com/langchain-ai/langchain/issues/42228) | `ToolRetryMiddleware` with its defaults retried an MCP write whose reply was lost, so it ran twice | reported |
 | [Haystack](https://github.com/deepset-ai/haystack-core-integrations/issues/4400) | `MCPTool` over SSE (the older MCP transport) re-sent a write after a dropped connection, so it ran twice | reported |
 
