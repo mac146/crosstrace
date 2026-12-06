@@ -1,7 +1,7 @@
 """Two real faults at once: which combinations are allowed, and that bad ones are refused before anything is touched."""
 import pytest
 
-pytest.importorskip("opentelemetry", reason="research prototype test: pip install -r requirements-dev.txt")
+pytest.importorskip("opentelemetry.sdk", reason="research prototype test: pip install -r requirements-dev.txt")
 
 from faultlab.runner import run_one
 

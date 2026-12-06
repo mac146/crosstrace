@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-pytest.importorskip("opentelemetry", reason="research prototype test: pip install -r requirements-dev.txt")
+pytest.importorskip("opentelemetry.sdk", reason="research prototype test: pip install -r requirements-dev.txt")
 
 from agent.agent import run_agent
 from agent.dns import resolve

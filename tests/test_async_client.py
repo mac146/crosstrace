@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-pytest.importorskip("opentelemetry", reason="research prototype test: pip install -r requirements-dev.txt")
+pytest.importorskip("opentelemetry.sdk", reason="research prototype test: pip install -r requirements-dev.txt")
 
 from eval.async_conc import KIND_IP, run_agents, strip_declared
 from mockservices.api_server import make_server
