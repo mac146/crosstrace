@@ -172,6 +172,11 @@ jobs:
 
 The report goes to the job summary. A nightly run tests every fault at every model call: [examples/github/crosstrace.yml](examples/github/crosstrace.yml).
 
+Other CI systems (GitLab, Jenkins, CircleCI, Azure DevOps, Buildkite) read JUnit XML: `crosstrace test --junit crosstrace.xml` writes one
+testcase per trial. A failing trial is a `<failure>` with what happened and the command that reruns it; a trial that could not be judged,
+or a fault that applies to nothing recorded, is `<skipped>`. A run that tested nothing, or where more than 20% of the trials never reached
+their fault, is a setup problem (exit 3), never a green build.
+
 ## How it decides
 
 CrossTrace sits between your agent and the provider as a local proxy. It breaks one model call per trial, at the byte level, so your
@@ -292,8 +297,11 @@ times the API accepted it. **The writes really happen: use a sandbox or test acc
 ```bash
 crosstrace api-proxy --upstream https://my-dev-store.myshopify.com --write "POST /admin/api/*/orders/*/refunds.json" --fault error
 # point the agent at http://127.0.0.1:8787, run one task that makes the write, stop the proxy (Ctrl+C), then:
-crosstrace api-report api-ledger.jsonl     # DUPLICATE (exit 1), REPEAT_REJECTED, NOT_REPEATED, NO_FAULT or UPSTREAM_ERROR
+crosstrace api-report api-ledger.jsonl     # DUPLICATE (exit 1), REPEAT_REJECTED, NOT_REPEATED, NO_FAULT, UPSTREAM_ERROR or READBACK_MISMATCH
 ```
+
+The log keeps the first 200 characters of the faulted write's reply (`--reply-chars N` changes it, `0` keeps none). Every other reply is
+logged only as its length and sha256, because replies can hold customer data or tokens.
 
 Options and verdicts: [docs/cli.md](docs/cli.md#plain-http-apis-crosstrace-api-proxy-and-crosstrace-api-report).
 

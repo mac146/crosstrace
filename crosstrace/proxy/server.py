@@ -294,6 +294,18 @@ def _local_port(response):
         return None
 
 
+def quiet_overlapped_cancel(loop, context):
+    """Drop one known, harmless message and pass every other one to asyncio's default handler. On Windows, a fault that resets a
+    connection (ResponseWriter.reset) closes the socket under the Proactor loop; the loop then fails to cancel the pending read on the
+    closed handle and logs 'Cancelling an overlapped future failed' with OSError [WinError 6]. Nothing is wrong, but the traceback
+    looks like a crash in a first run."""
+    exc = context.get("exception")
+    if (isinstance(exc, OSError) and getattr(exc, "winerror", None) == 6
+            and context.get("message", "").startswith("Cancelling an overlapped future failed")):
+        return
+    loop.default_exception_handler(context)
+
+
 class ProxyThread:
     """Run a ModelProxy on its own event loop in a background thread (for synchronous callers: CLI, tests, harnesses)."""
 
@@ -304,6 +316,7 @@ class ProxyThread:
 
     def __enter__(self):
         self.loop = asyncio.new_event_loop()
+        self.loop.set_exception_handler(quiet_overlapped_cancel)
         self.thread = threading.Thread(target=self.loop.run_forever, name="crosstrace-proxy", daemon=True)
         self.thread.start()
         asyncio.run_coroutine_threadsafe(self.proxy.start(), self.loop).result(15)

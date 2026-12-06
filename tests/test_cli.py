@@ -353,3 +353,99 @@ def test_no_sdk_note_when_no_model_request_was_seen():
     assert describe_sdk(None) is None and describe_sdk([]) is None and describe_sdk([{"user-agent": None}]) is None
     assert "not recognised" in describe_sdk([{"user-agent": "my-own-client/1.0"}])             # a User-Agent that is unknown still gets the note
     assert describe_sdk(None, "openai-python") == "SDK: openai-python (set in [agent] sdk)"      # a configured SDK is always shown
+
+
+# ---- record --clean, nothing tested, check --input, --junit (code review 2.6, 2.9e, 2.9g, JUnit) -------------------------------
+
+def test_record_clean_keeps_the_old_recordings_when_the_agent_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "crosstrace.toml").write_text(f'''
+[agent]
+command = [{json.dumps(sys.executable)}, "-c", "import sys; print('provider down', file=sys.stderr); sys.exit(1)"]
+timeout_s = 30
+inputs = ["Where is order 42?"]
+''', encoding="utf-8")
+    recs = tmp_path / ".crosstrace" / "recordings"
+    recs.mkdir(parents=True)
+    (recs / "old-1.json").write_text('{"precious": true}', encoding="utf-8")
+    code, out, e = run(capsys, "record", "--clean")
+    assert code == 3 and "healthy run failed" in e
+    assert "existing recording(s)" in e and "were kept" in e
+    assert [p.name for p in recs.iterdir()] == ["old-1.json"] and (recs / "old-1.json").read_text() == '{"precious": true}'
+    assert [p.name for p in (tmp_path / ".crosstrace").iterdir()] == ["recordings"]      # no temporary folder left behind
+
+
+def test_record_clean_replaces_the_recordings_after_a_good_run(tmp_path, monkeypatch, capsys, upstream):
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, "naive", upstream)
+    recs = tmp_path / ".crosstrace" / "recordings"
+    recs.mkdir(parents=True)
+    (recs / "old-1.json").write_text("{}", encoding="utf-8")
+    code, out, e = run(capsys, "record", "--clean")
+    assert code == 0, out + e
+    names = [p.name for p in recs.iterdir()]
+    assert len(names) == 1 and names[0].startswith("where-is-order-42") and names[0] != "old-1.json"
+    assert [p.name for p in (tmp_path / ".crosstrace").iterdir()] == ["recordings"]
+
+    # a fault that applies to nothing tests nothing: exit 3, not a green build
+    code, out, e = run(capsys, "test", "--fault", "lost_response", "--no-save", "--junit", str(tmp_path / "j.xml"))
+    assert code == 3 and "Setup problem: nothing was tested" in out and "No problems found" not in out
+    from xml.etree import ElementTree as ET
+    suite = ET.parse(tmp_path / "j.xml").getroot().find("testsuite")
+    assert suite.get("errors") == "1" and suite.find("testcase/skipped").get("message").startswith("not applicable")
+
+    code, out, e = run(capsys, "test", "--fault", "stream_cut_clean", "--at", "2", "--no-save", "--junit", str(tmp_path / "j.xml"))
+    suite = ET.parse(tmp_path / "j.xml").getroot().find("testsuite")
+    assert code == 1 and suite.get("tests") == "1" and suite.get("failures") == "1"
+    assert "rerun: crosstrace test --path 0 --fault stream_cut_clean --at 2" in suite.find("testcase/failure").text
+    assert "stream_cut_clean at path 0 exchange 2: PARTIAL" in e                 # the progress line names the place like the report
+
+    # check with an input that was never recorded says so instead of silently testing the old recording
+    code, out, e = run(capsys, "check", "--input", "Refund order 7", "--no-save")
+    assert '--input "Refund order 7" was not recorded' in e and '"Where is order 42?"' in e
+
+
+def _fake_record(monkeypatch, calls):
+    """cmd_record with a canned recording (MCP calls as given) and a stable replay: only what record prints is under test."""
+    def record(spec):
+        rec = Recording(exchanges=[Exchange(idx=0, path="/v1/chat/completions", provider="openai", key="k", state_key="s", request={},
+                                            status=200, headers=[], stream=False, body="{}")])
+        rec.meta.update(mcp={"calls": calls}, seconds=0.1, command=spec.command, stdout="", exit_code=0)
+        return rec
+    monkeypatch.setattr(runner, "record", record)
+    monkeypatch.setattr(runner, "stability", lambda spec, rec, runs=2: {"stable": True, "problems": []})
+
+
+def _config(tmp_path, upstream):
+    (tmp_path / "crosstrace.toml").write_text(f'[agent]\ncommand = ["python", "a.py", "{{input}}"]\ninputs = ["refund order 7"]\n'
+                                              f'[record]\nupstreams = {{ openai = "{upstream}" }}\n', encoding="utf-8")
+
+
+def test_record_does_not_call_a_run_whose_write_failed_stable(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _config(tmp_path, "http://127.0.0.1:9")
+    _fake_record(monkeypatch, [{"method": "tools/call", "params": {"name": "create_refund", "arguments": {"order": 7}}, "error": None,
+                                "result": {"isError": True, "content": [{"type": "text", "text": "card declined"}]}}])
+    code, out, e = run(capsys, "record")
+    assert code == 3 and "replay stable, but a write FAILED in this run" in out
+    assert "write create_refund answered with an error: card declined" in out and "record again" in out
+
+
+def test_record_with_a_successful_write_is_still_stable(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _config(tmp_path, "http://127.0.0.1:9")
+    _fake_record(monkeypatch, [{"method": "tools/call", "params": {"name": "create_refund", "arguments": {"order": 7}}, "error": None,
+                                "result": {"content": [{"type": "text", "text": "refund 1 issued"}]}}])
+    code, out, e = run(capsys, "record")
+    assert code == 0 and "replay stable" in out and "FAILED" not in out
+
+
+@pytest.mark.parametrize("upstream, spends", [("http://127.0.0.1:8080", False), ("http://localhost:11434/v1", False),
+                                              ("https://api.openai.com", True)])
+def test_the_record_banner_mentions_api_keys_only_for_a_remote_upstream(tmp_path, monkeypatch, capsys, upstream, spends):
+    monkeypatch.chdir(tmp_path)
+    _config(tmp_path, upstream)
+    _fake_record(monkeypatch, [])
+    code, out, e = run(capsys, "record")
+    banner = out.splitlines()[0]
+    assert ("this uses your API keys" in banner) is spends and ("no API key is spent" in banner) is not spends and upstream in banner

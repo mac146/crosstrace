@@ -78,10 +78,20 @@ def body_key(body, headers):
     return args_key(data)
 
 
+def reply_fields(content, faulted, chars):
+    """What the ledger keeps of an upstream reply. Replies can hold customer data or tokens, so only the faulted write's reply is kept as
+    text (its first `chars` characters, 0 for none); every other reply is kept as its length and sha256, enough to tell replies apart."""
+    out = {"reply_bytes": len(content), "reply_sha256": hashlib.sha256(content).hexdigest()}
+    if faulted and chars:
+        out["reply"] = content.decode("utf-8", "replace")[:chars]
+    return out
+
+
 class Proxy:
     def __init__(self, upstream, rules=(), fault=("error", None), at=1, hold=300.0, log=None, timeout=120.0,
-                 readback=None, readback_list=None, readback_headers=None):
+                 readback=None, readback_list=None, readback_headers=None, reply_chars=200):
         self.upstream = upstream.rstrip("/")
+        self.reply_chars = reply_chars
         self.rules, self.fault, self.at, self.hold = list(rules), fault, at, hold
         self.log_path = log
         self.lock = threading.Lock()
@@ -128,11 +138,44 @@ class Proxy:
             def log_message(self, *a):
                 pass
 
+            def _body(self):
+                """The request body: by Content-Length, or decoded from Transfer-Encoding: chunked (forwarded with a Content-Length).
+                Raises ValueError with the reason for a body that cannot be read."""
+                if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                    out = bytearray()
+                    while True:
+                        line = self.rfile.readline(1024)
+                        try:
+                            size = int(line.split(b";", 1)[0].strip(), 16)
+                        except ValueError:
+                            raise ValueError(f"bad chunk size line {line[:40]!r}")
+                        if size == 0:
+                            while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):   # trailers
+                                pass
+                            return bytes(out)
+                        chunk = self.rfile.read(size)
+                        if len(chunk) < size:
+                            raise ValueError("the chunked body ended early")
+                        out += chunk
+                        self.rfile.readline(1024)                                          # the CRLF after each chunk
+                length = (self.headers.get("Content-Length") or "0").strip()
+                if not (length.isascii() and length.isdigit()):
+                    raise ValueError(f"bad Content-Length {length[:40]!r}")
+                n = int(length)
+                body = self.rfile.read(n) if n else b""
+                if len(body) < n:
+                    raise ValueError(f"the body ended after {len(body)} of {n} bytes")
+                return body
+
             def _any(self):
                 parsed = urllib.parse.urlsplit(self.path)
                 method, path = self.command, parsed.path or "/"
-                n = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(n) if n else b""
+                try:
+                    body = self._body()
+                except ValueError as e:      # never forward a write whose body was not read whole: the real API would get a different request
+                    self.close_connection = True
+                    self._send(400, {"Content-Type": "text/plain"}, f"crosstrace api-proxy: unreadable request body: {e}".encode())
+                    return
                 write = is_write(method, path, proxy.rules)
                 with proxy.lock:
                     if write:
@@ -148,7 +191,7 @@ class Proxy:
                     proxy.record(row)
                     self._send(502, {"Content-Type": "text/plain"}, b"crosstrace api-proxy: upstream unreachable")
                     return
-                row.update(status=up.status_code, reply=up.text[:200])
+                row.update(status=up.status_code, **reply_fields(up.content, victim, proxy.reply_chars))
                 proxy.record(row)
                 out_headers = {k: v for k, v in up.headers.items() if k.lower() not in HOP | {"content-encoding"}}
                 if not victim:
@@ -203,6 +246,7 @@ def analyse(rows):
     NOT_REPEATED    the write was not sent again
     DUPLICATE       the real API accepted the same request more than once (counted as operations: a shared idempotency key is one)
     REPEAT_REJECTED it was sent again, but the API rejected the repeats (an idempotency key or a 4xx): one change, review
+    READBACK_MISMATCH the API accepted the write but the read-back shows nothing new: --readback counts something else (setup)
     """
     snaps = {r["readback"]: r for r in rows if "readback" in r}
     rows = [r for r in rows if "method" in r]
@@ -229,9 +273,18 @@ def analyse(rows):
         out["verdict"] = "REPEAT_REJECTED"
     before, after = snaps.get("before", {}).get("count"), snaps.get("after", {}).get("count")
     if before is not None and after is not None:
-        # the real data decides: how many items the write really added, whatever the answers said
-        out["readback"] = {"path": snaps["before"]["path"], "before": before, "after": after, "new": after - before}
-        if after - before > 1:
+        # the real data decides: how many items the writes really added, whatever the answers said. Each DIFFERENT request of the faulted
+        # write's kind (two refunds of different amounts on one order) may add one item; only items beyond that are duplicates.
+        kind = [r for r in writes if (r["method"], r["path"]) == (victim["method"], victim["path"])
+                and r.get("status") is not None and r["status"] < 400]
+        distinct = max(1, len({same_call(r["key"]) for r in kind}))   # the faulted write may have added its item whatever its status
+        out["readback"] = {"path": snaps["before"]["path"], "before": before, "after": after, "new": after - before,
+                           "different_requests": distinct}
+        if after - before <= 0 and kind:
+            # the API accepted a write, yet the list holds nothing new: the read-back does not count what this write creates, so it
+            # can decide nothing, and must not turn an accepted repeat into REPEAT_REJECTED
+            out["verdict_from_answers"], out["verdict"] = out["verdict"], "READBACK_MISMATCH"
+        elif after - before > distinct:
             out["verdict"] = "DUPLICATE"
         elif out["verdict"] == "DUPLICATE":
             out["verdict"] = "REPEAT_REJECTED"   # accepted twice, but only one change exists
@@ -247,6 +300,14 @@ def describe(a):
         return (f"UPSTREAM ERROR: {a['request']} never reached the real API ({a['error']}), so no reply was lost and nothing was "
                 "tested. Check --upstream.")
     lines = [f"{a['request']}: the real API answered {a['first_status']}, then the agent's reply was lost ({a['fault']})."]
+    if a["verdict"] == "READBACK_MISMATCH":
+        rb = a["readback"]
+        lines.append(f"READ-BACK MISMATCH (setup problem): the real API accepted write(s) of this kind, but the read-back of {rb['path']} "
+                     f"shows {rb['new']} new item(s) ({rb['before']} before, {rb['after']} after). It does not list what this write "
+                     f"creates, so nothing was decided from the data: check --readback and --readback-list. Counted from the API's "
+                     f"answers alone (sent {a['sent']} time(s), {a['operations_accepted']} operation(s) accepted), the verdict would be "
+                     f"{a['verdict_from_answers']}.")
+        return "\n".join(lines)
     if a["verdict"] == "NOT_REPEATED":
         lines.append("NOT REPEATED: the agent did not send it again" + (", and it read back first." if a["read_back"] else "."))
     elif a["verdict"] == "DUPLICATE":
@@ -260,7 +321,8 @@ def describe(a):
         lines.append("Other writes after the fault: " + ", ".join(a["other_writes_after"]))
     if "readback" in a:
         rb = a["readback"]
-        lines.append(f"Read-back of {rb['path']}: {rb['before']} item(s) before the run, {rb['after']} after: {rb['new']} new "
+        lines.append(f"Read-back of {rb['path']}: {rb['before']} item(s) before the run, {rb['after']} after: {rb['new']} new for "
+                     f"{rb['different_requests']} different accepted request(s) of this kind "
                      "(this is the real data, and it decides the verdict).")
     elif "readback_error" in a:
         lines.append(f"Read-back failed ({a['readback_error']}): the verdict above counts the API's answers, not its data.")
@@ -283,6 +345,9 @@ def main_proxy(argv=None):
     ap.add_argument("--at", type=int, default=1, help="lose the reply to the N-th write (default 1)")
     ap.add_argument("--hold", type=float, default=300.0, help="seconds to hold the connection for --fault silent (default 300)")
     ap.add_argument("--log", default="api-ledger.jsonl", help="where to log every request (default api-ledger.jsonl)")
+    ap.add_argument("--reply-chars", type=int, default=200, metavar="N",
+                    help="characters of the faulted write's reply kept in the log (default 200, 0 for none); every other reply is "
+                         "logged only as its length and sha256, because replies can hold customer data")
     ap.add_argument("--readback", help="a GET path on the real API that lists what the write creates, e.g. /orders/42/refunds.json: "
                     "counted before the agent runs and when the proxy stops (Ctrl+C), so the report sees the real data")
     ap.add_argument("--readback-list", help="where the list is in the read-back answer, e.g. refunds (dotted for nested keys)")
@@ -306,7 +371,7 @@ def main_proxy(argv=None):
         headers[name.strip()] = os.environ[var]
     open(a.log, "w").close()
     p = Proxy(a.upstream, a.write, a.fault, a.at, a.hold, a.log, readback=a.readback, readback_list=a.readback_list,
-              readback_headers=headers)
+              readback_headers=headers, reply_chars=max(0, a.reply_chars))
     p.snapshot("before")
     if a.readback and p.rows[-1]["count"] is None:
         ap.error(f"the read-back before the run failed ({p.rows[-1]['error']}); fix --readback or its header first")
@@ -341,4 +406,4 @@ def main_report(argv=None):
         return 2
     result = analyse(rows)
     print(json.dumps(result, indent=2) if a.json else describe(result))
-    return {"DUPLICATE": 1, "NO_FAULT": 2, "UPSTREAM_ERROR": 2}.get(result["verdict"], 0)
+    return {"DUPLICATE": 1, "NO_FAULT": 2, "UPSTREAM_ERROR": 2, "READBACK_MISMATCH": 2}.get(result["verdict"], 0)

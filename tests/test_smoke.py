@@ -1,5 +1,9 @@
 import json
 
+import pytest
+
+pytest.importorskip("opentelemetry", reason="research prototype test: pip install -r requirements-dev.txt")
+
 from agent.agent import run_agent
 from agent.dns import resolve
 from agent.llm_client import LLMClient

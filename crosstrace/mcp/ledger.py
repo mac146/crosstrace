@@ -185,12 +185,27 @@ def tool_hints(calls):
     return read_only, idempotent
 
 
+def declared_writes(calls):
+    """Tools the server explicitly declares as changing something (readOnlyHint false) and not as safe to repeat (idempotentHint not
+    true), from the recorded tools/list. A missing readOnlyHint says nothing and is left to the name guess."""
+    out = set()
+    for c in calls:
+        if c.get("method") == "tools/list" and isinstance(c.get("result"), dict):
+            for t in c["result"].get("tools") or []:
+                ann = t.get("annotations") or {}
+                if ann.get("readOnlyHint") is False and ann.get("idempotentHint") is not True:
+                    out.add(t.get("name"))
+    return out
+
+
 def effective_lists(config, calls):
     """(writes, reads, idempotent) for a trial: the [mcp] config first, then what the server declares, then the name guess in is_write.
 
-    A tool the config lists under `writes` is always counted, whatever the server claims."""
+    A tool the config lists under `writes` is always counted, whatever the server claims; one listed under `reads` never is."""
     config = config or {}
+    config_reads = set(config.get("reads", []))
     writes = list(config.get("writes", []))
+    writes += sorted(t for t in declared_writes(calls or []) if t not in writes and t not in config_reads)
     read_only, idempotent = tool_hints(calls or [])
     reads = list(config.get("reads", [])) + sorted(t for t in read_only if t not in writes)
     return writes, reads, sorted(t for t in idempotent if t not in writes)

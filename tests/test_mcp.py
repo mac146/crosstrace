@@ -125,9 +125,25 @@ def test_the_servers_own_hints_are_used_but_only_the_two_that_can_be_trusted():
     read_only, idempotent = tool_hints(calls)
     assert read_only == {"browser_snapshot", "send_report"} and idempotent == {"upsert_record"}
     writes, reads, idem = effective_lists({}, calls)
-    assert writes == [] and "send_report" in reads and idem == ["upsert_record"]
-    assert not is_write("browser_navigate", writes, reads)                  # destructiveHint: true must not turn a navigation into a write
+    assert writes == ["browser_navigate"] and "send_report" in reads and idem == ["upsert_record"]
+    # readOnlyHint: false is an explicit claim that the tool changes something, so it counts as a write (list it under [mcp] reads to
+    # say otherwise); destructiveHint is still not used
+    assert is_write("browser_navigate", writes, reads)
     assert not is_write("send_report", writes, reads) and is_write("send_report")        # a misleading name, corrected by the server's claim
+
+
+def test_a_tool_the_server_declares_not_read_only_is_a_write_unless_it_is_idempotent_or_listed_as_a_read():
+    """edit_file, git_reset and git_checkout say nothing by name, and used to be treated as reads although the server said they write."""
+    calls = [tools_list(edit_file={"readOnlyHint": False}, git_reset={"readOnlyHint": False, "destructiveHint": True},
+                        git_checkout={"readOnlyHint": False, "idempotentHint": False}, set_label={"readOnlyHint": False, "idempotentHint": True},
+                        list_branches={"readOnlyHint": True}, frobnicate={})]
+    writes, reads, idem = effective_lists({}, calls)
+    assert writes == ["edit_file", "git_checkout", "git_reset"] and idem == ["set_label"]
+    assert [n for n in ("edit_file", "git_reset", "git_checkout") if not is_write(n, writes, reads)] == []
+    assert not is_write("list_branches", writes, reads) and not is_write("frobnicate", writes, reads)   # no claim: the name decides
+    assert defaulted_reads(["edit_file", "git_reset", "frobnicate"], writes, reads) == ["frobnicate"]
+    writes, reads, _ = effective_lists({"reads": ["git_checkout"]}, calls)
+    assert "git_checkout" not in writes and not is_write("git_checkout", writes, reads)                 # the config wins
 
 
 def test_config_beats_the_servers_claims():
@@ -484,3 +500,31 @@ def test_an_unconfirmed_repeat_never_hides_another_failure():
 def test_check_does_not_answer_no_when_a_repeat_is_unconfirmed():
     text = answer([check(answered(ACCEPTED, STALE_REF))])
     assert "UNCLEAR" in text and "NO " not in text
+
+
+@pytest.mark.parametrize("real, continuation, expected", [(True, True, True), (False, True, False), (True, False, False)])
+def test_real_tool_trials_answer_unrecorded_model_requests_with_continuation(monkeypatch, real, continuation, expected):
+    """A real tool answers differently from the recording, so the agent's next model request matches nothing recorded. Without
+    continuation the agent got CrossTrace's own 502, and the trial blamed the agent (SURFACED) for it."""
+    from crosstrace import runner
+    from crosstrace.proxy.recording import Recording
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    class FakeProxy:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        def __enter__(self):
+            raise Stop
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(runner, "ProxyThread", FakeProxy)
+    rec = Recording(exchanges=[])
+    rec.meta["mcp"] = {"calls": [{"method": "tools/call", "params": {"name": "refund", "arguments": {}}, "result": {}, "error": None}]}
+    with pytest.raises(Stop):
+        runner.tool_trial(runner.AgentSpec(command=["x"]), rec, "lost_response", 0, timeout_s=5, real_tools=real, continuation=continuation)
+    assert seen["continuation"] is expected

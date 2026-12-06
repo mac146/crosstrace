@@ -149,7 +149,8 @@ def run_with_readback(style, fault="error"):
 
 def test_read_back_counts_the_real_refunds():
     result = run_with_readback("naive")
-    assert result["verdict"] == "DUPLICATE" and result["readback"] == {"path": "/orders/42", "before": 0, "after": 2, "new": 2}
+    assert result["verdict"] == "DUPLICATE" and result["readback"] == {"path": "/orders/42", "before": 0, "after": 2, "new": 2,
+                                                                        "different_requests": 1}
     assert "2 new" in describe(result)
     result = run_with_readback("same_key")
     assert result["verdict"] == "REPEAT_REJECTED" and result["readback"]["new"] == 1
@@ -182,3 +183,131 @@ def test_write_rules():
     assert not is_write("GET", "/admin/api/2025-01/orders/7/refunds.json", rules)
     assert not is_write("POST", "/admin/api/2025-01/orders/7.json", rules)
     assert is_write("DELETE", "/anything", []) and not is_write("GET", "/anything", [])
+
+
+# ---- request bodies, read-back with several legitimate writes, what the ledger keeps (code review 2.9 a, b, c) ----------------------
+
+def serve_proxy(shop, **kw):
+    proxy = Proxy(shop.url, [parse_rule("POST /orders/*/refunds")], parse_fault(kw.pop("fault", "error")), **kw)
+    srv = proxy.serve()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return proxy, srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def test_a_chunked_request_body_reaches_the_real_api_whole():
+    """httpx sends an iterator body with Transfer-Encoding: chunked and no Content-Length; the proxy used to forward it empty."""
+    shop = Shop()
+    proxy, srv, base = serve_proxy(shop, at=99)          # no fault: only the forwarding is under test
+    try:
+        parts = [b'{"amount"', b': 12', b'9.99}']
+        r = httpx.post(base + "/orders/42/refunds", content=iter(parts), timeout=5)
+    finally:
+        srv.shutdown(); srv.server_close(); shop.srv.shutdown()
+    assert r.status_code == 201 and r.request.headers.get("transfer-encoding") == "chunked"
+    assert shop.refunds == [{"id": 1, "amount": 129.99}]
+    assert proxy.rows[0]["key"] == '{"amount":129.99}'
+
+
+@pytest.mark.parametrize("head", [b"Content-Length: abc\r\n", b"Transfer-Encoding: chunked\r\n"])
+def test_an_unreadable_body_is_refused_with_400_and_never_forwarded(head):
+    import socket
+    shop = Shop()
+    proxy, srv, base = serve_proxy(shop)
+    body = b"zz\r\n{}\r\n0\r\n\r\n" if b"chunked" in head else b"{}"
+    try:
+        with socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=5) as s:
+            s.sendall(b"POST /orders/42/refunds HTTP/1.1\r\nHost: x\r\n" + head + b"\r\n" + body)
+            reply = b""
+            while chunk := s.recv(4096):                        # the proxy closes the connection after a 400
+                reply += chunk
+    finally:
+        srv.shutdown(); srv.server_close(); shop.srv.shutdown()
+    assert reply.startswith(b"HTTP/1.1 400") and b"unreadable request body" in reply
+    assert shop.refunds == [] and proxy.rows == []
+
+
+def two_refunds(style):
+    """Refund 10 on order 42 (its reply is lost), then a DIFFERENT refund of 20; `naive` also repeats the first one blindly."""
+    shop = Shop()
+    proxy, srv, base = serve_proxy(shop, readback="/orders/42", readback_list="refunds")
+    proxy.snapshot("before")
+    try:
+        c = httpx.Client(base_url=base, timeout=5)
+        assert c.post("/orders/42/refunds", json={"amount": 10}).status_code == 504
+        if style == "naive":
+            c.post("/orders/42/refunds", json={"amount": 10})
+        c.post("/orders/42/refunds", json={"amount": 20})
+    finally:
+        proxy.snapshot("after")
+        srv.shutdown(); srv.server_close(); shop.srv.shutdown()
+    return analyse(proxy.rows), len(shop.refunds)
+
+
+def test_two_different_refunds_on_one_order_are_not_a_duplicate():
+    result, refunds = two_refunds("careful")
+    assert refunds == 2 and result["readback"]["new"] == 2 and result["readback"]["different_requests"] == 2
+    assert result["verdict"] == "NOT_REPEATED"
+    assert "2 new for 2 different accepted request(s)" in describe(result)
+
+
+def test_the_same_refund_twice_next_to_a_different_one_is_a_duplicate():
+    result, refunds = two_refunds("naive")
+    assert refunds == 3 and result["readback"]["new"] == 3 and result["readback"]["different_requests"] == 2
+    assert result["verdict"] == "DUPLICATE"
+
+
+def test_the_same_refund_twice_is_a_duplicate_by_the_real_data():
+    """The answers say one operation (a shared key), but the API really holds two refunds: the data wins."""
+    t = 100.0
+    key = '{"amount":129.99,"idempotency_key":"a1b2c3d4e5f6a7b8"}'
+    rows = [{"readback": "before", "path": "/orders/42", "count": 0, "error": None, "t": t},
+            {"t": t + 1, "method": "POST", "path": "/orders/42/refunds", "write": True, "fault": "error", "status": 201, "key": key},
+            {"t": t + 2, "method": "POST", "path": "/orders/42/refunds", "write": True, "fault": None, "status": 201, "key": key},
+            {"readback": "after", "path": "/orders/42", "count": 2, "error": None, "t": t + 3}]
+    result = analyse(rows)
+    assert result["operations_accepted"] == 1 and result["verdict"] == "DUPLICATE" and result["readback"]["different_requests"] == 1
+
+
+def test_the_ledger_keeps_only_a_hash_of_replies_that_were_not_faulted(tmp_path):
+    shop = Shop()
+    log = tmp_path / "ledger.jsonl"
+    proxy, srv, base = serve_proxy(shop, log=str(log), reply_chars=10)
+    try:
+        c = httpx.Client(base_url=base, timeout=5)
+        c.post("/orders/42/refunds", json={"amount": 1})          # faulted (the first write)
+        c.post("/orders/42/refunds", json={"amount": 2})
+        c.get("/orders/42")
+    finally:
+        srv.shutdown(); srv.server_close(); shop.srv.shutdown()
+    rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert [("reply" in r, len(r["reply_sha256"]), r["reply_bytes"] > 0) for r in rows] == [(True, 64, True), (False, 64, True), (False, 64, True)]
+    assert rows[0]["reply"] == '{"id": 1, '                       # the faulted reply, cut at --reply-chars
+    text = log.read_text(encoding="utf-8")
+    assert '"id": 2' not in text and '"order"' not in text        # nothing of the other replies' content
+
+
+def test_reply_chars_zero_keeps_no_reply_text_at_all():
+    from crosstrace.apiproxy import reply_fields
+    assert "reply" not in reply_fields(b'{"card": "4242"}', True, 0)
+    assert reply_fields(b"abc", True, 2)["reply"] == "ab"
+
+
+def test_a_read_back_that_shows_nothing_new_after_an_accepted_write_is_a_setup_problem_not_a_pass(tmp_path, capsys):
+    """Accepted twice with two different keys (DUPLICATE by the answers), but --readback lists something else and shows 0 new items:
+    the data cannot decide, and it must not turn the duplicate into REPEAT_REJECTED."""
+    from crosstrace.apiproxy import main_report
+    t = 100.0
+    rows = [{"readback": "before", "path": "/orders/42/notes", "count": 3, "error": None, "t": t},
+            {"t": t + 1, "method": "POST", "path": "/orders/42/refunds", "write": True, "fault": "error", "status": 201,
+             "key": '{"amount":129.99,"idempotency_key":"a1b2c3d4e5f6a7b8"}'},
+            {"t": t + 2, "method": "POST", "path": "/orders/42/refunds", "write": True, "fault": None, "status": 201,
+             "key": '{"amount":129.99,"idempotency_key":"f0e1d2c3b4a59687"}'},
+            {"readback": "after", "path": "/orders/42/notes", "count": 3, "error": None, "t": t + 3}]
+    result = analyse(rows)
+    assert result["verdict"] == "READBACK_MISMATCH" and result["verdict_from_answers"] == "DUPLICATE"
+    text = describe(result)
+    assert "check --readback" in text and "0 new item(s)" in text and "would be DUPLICATE" in text
+    log = tmp_path / "l.jsonl"
+    log.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    assert main_report([str(log)]) == 2                               # a setup problem, like NO_FAULT
+    capsys.readouterr()

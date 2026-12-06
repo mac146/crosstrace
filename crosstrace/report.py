@@ -1,6 +1,7 @@
 """The report: one versioned JSON document (the contract CI and tools read), rendered for the terminal and as Markdown (PR summary)."""
 import json
 import os
+import re
 import sys
 import time
 
@@ -11,6 +12,16 @@ from crosstrace.proxy.faults import TOOL_FAULTS
 from crosstrace.verdict import ORDER, PROBLEM, REVIEW, SETUP
 
 SCHEMA = "crosstrace.report/1"
+UNJUDGED = {"REPLAY_UNSTABLE", "NOT_REACHED"}   # the trial ran but the agent did not get to the fault: the agent was not tested
+UNJUDGED_SHARE = 0.2                           # above this share of such trials, a clean result is a setup problem, not a pass
+
+
+def _tally(results):
+    """'NOT_REACHED 2, REPLAY_UNSTABLE 1'"""
+    counts = {}
+    for r in results:
+        counts[r.verdict] = counts.get(r.verdict, 0) + 1
+    return ", ".join(f"{v} {n}" for v, n in sorted(counts.items()))
 
 
 def _where(t):
@@ -41,7 +52,18 @@ def build(cfg, mode, recordings, stability, results, seconds, seed, not_applicab
     review = [r for r in results if r.verdict in REVIEW and r.verdict not in allow]
     unstable = [s for s in stability if not s["stable"]]
     churn = [s for s in stability if s.get("churn")]
-    status = "setup_error" if unstable else ("problems" if failing else "ok")
+    judged = [r for r in results if r.verdict not in SETUP]
+    unjudged = [r for r in results if r.verdict in UNJUDGED]
+    setup_reason = None
+    if unstable:
+        setup_reason = "replay is not stable: fix replay stability first (see above)"
+    elif not judged:
+        setup_reason = (f"nothing was tested: {len(results)} trial(s) ran and none could be judged" if results else
+                        "nothing was tested: no fault applied to the recordings (see 'not applicable')")
+    elif not failing and len(unjudged) > UNJUDGED_SHARE * len(results):
+        setup_reason = (f"{len(unjudged)} of {len(results)} trials could not be judged ({_tally(unjudged)}): the agent did not replay "
+                        "the same way under test, so a green result would say little")
+    status = "setup_error" if setup_reason else ("problems" if failing else "ok")
     by_line = {}                                   # one advice line, all the verdicts it answers (no line printed twice)
     for r in failing + review:
         for line in advice(r.verdict, r.fault.split("!")[0], r.requests, cfg.sdk):
@@ -81,6 +103,9 @@ def build(cfg, mode, recordings, stability, results, seconds, seed, not_applicab
         "defaulted_reads": defaulted,
         "trials": [trial_json(r, r.verdict in PROBLEM | REVIEW) for r in results],
         "failing": len(failing), "review": len(review),
+        "counts": {"trials": len(results), "judged": len(judged), "not_judged": len(results) - len(judged),
+                   "not_judged_verdicts": _tally([r for r in results if r.verdict in SETUP])},
+        "setup_reason": setup_reason,
         "fixes": fixes,
     }
 
@@ -124,6 +149,15 @@ def for_terminal(text, stream=None):
         return text.translate(ASCII).encode(enc, "replace").decode(enc)
 
 
+def _counts_line(rep):
+    """'21 trial(s): 21 judged' or '10 trial(s): 7 judged, 3 not judged (NOT_REACHED 3)'; None for a report written before counts existed."""
+    c = rep.get("counts")
+    if not c:
+        return None
+    return f"{c['trials']} trial(s): {c['judged']} judged" + (f", {c['not_judged']} not judged ({c['not_judged_verdicts']})"
+                                                              if c["not_judged"] else "")
+
+
 def render_text(rep):
     c = _color()
     red, yel, grn, dim, bold, end = (("\033[31m", "\033[33m", "\033[32m", "\033[2m", "\033[1m", "\033[0m") if c else ("",) * 6)
@@ -163,8 +197,11 @@ def render_text(rep):
             out += [f"    - {x}" for x in lines]
         out.append("")
     first = next((t for t in rep["trials"] if t["verdict"] in PROBLEM and t["verdict"] not in allowed), None)
+    line = _counts_line(rep)
+    if line:
+        out.append(f"{dim}{line}{end}")
     if rep["status"] == "setup_error":
-        out.append(f"{red}Setup problem: fix replay stability first (see above).{end}")
+        out.append(f"{red}Setup problem: {rep.get('setup_reason') or 'fix replay stability first (see above)'}.{end}")
     elif rep["status"] == "problems":
         out.append(f"{red}{rep['failing']} failing trial(s){end}" + (f", {rep['review']} to review" if rep["review"] else "") +
                    (f" · rerun one: {first['rerun']}" if first else ""))
@@ -176,10 +213,12 @@ def render_text(rep):
 def render_markdown(rep):
     allowed = set(rep["allow"])
     ex = sum(p["exchanges"] for p in rep["paths"])
-    head = {"ok": "✅ No problems found", "problems": f"❌ {rep['failing']} failing trial(s)", "setup_error": "⚠️ Replay is not stable"}
+    head = {"ok": "✅ No problems found", "problems": f"❌ {rep['failing']} failing trial(s)",
+            "setup_error": f"⚠️ Setup problem: {rep.get('setup_reason') or 'replay is not stable'}"}
+    line = _counts_line(rep)
     out = [f"### CrossTrace: {head[rep['status']]}", "",
            f"Mode `{rep['mode']}` · {len(rep['paths'])} recorded path(s) · {ex} exchanges · {len(rep['trials'])} trials · "
-           f"{rep['seconds']:.0f} s · CrossTrace {rep['version']}", ""]
+           f"{rep['seconds']:.0f} s · CrossTrace {rep['version']}", ""] + ([line, ""] if line else [])
     for p in rep["paths"]:
         if not p["stable"]:
             out += [f"**Path {p['path']} replay is not stable:**", ""] + [f"- {x}" for x in p["problems"]] + [""]
@@ -205,6 +244,51 @@ def render_markdown(rep):
     if first:
         out += ["", f"Rerun one locally: `{first['rerun']}`"]
     return "\n".join(out) + "\n"
+
+
+def _xml(text):
+    """Text that XML 1.0 can carry: control characters (an agent's raw output can hold them) become '?'."""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "?", str(text))
+
+
+def render_junit(rep):
+    """The report as JUnit XML, for CI test reporters (GitLab, Jenkins, CircleCI, Azure DevOps, Buildkite): one testcase per trial,
+    named by fault and where it was injected. A failing trial is a <failure> with its detail and the command that reruns it; a trial
+    that could not be judged is <skipped>; a trial to review passes with its detail in <system-out>. A setup problem is one <error>."""
+    from xml.etree import ElementTree as ET
+    allowed = set(rep["allow"])
+    suite = ET.Element("testsuite", name="crosstrace", time=f"{rep['seconds']:.1f}", timestamp=rep["created"])
+    counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    for t in rep["trials"]:
+        case = ET.SubElement(suite, "testcase", classname=f"crosstrace.{t['fault']}", name=_where(t), time=f"{t.get('seconds') or 0:.2f}")
+        counts["tests"] += 1
+        text = _xml(f"{t['detail']}\nrerun: {t['rerun']}")
+        message = _xml(f"{t['verdict']}: {t['detail']}")[:500]
+        if t["verdict"] in PROBLEM and t["verdict"] not in allowed:
+            ET.SubElement(case, "failure", message=message, type=t["verdict"]).text = text
+            counts["failures"] += 1
+        elif t["verdict"] in SETUP:
+            ET.SubElement(case, "skipped", message=message)
+            counts["skipped"] += 1
+        elif t["verdict"] in REVIEW and t["verdict"] not in allowed:
+            ET.SubElement(case, "system-out").text = f"{t['verdict']} (to review, does not fail the build): {text}"
+    for name, why in rep.get("not_applicable", {}).items():
+        case = ET.SubElement(suite, "testcase", classname=f"crosstrace.{name}", name="not applicable", time="0")
+        ET.SubElement(case, "skipped", message=_xml(f"not applicable: {why}"))
+        counts["tests"] += 1
+        counts["skipped"] += 1
+    if rep["status"] == "setup_error":
+        case = ET.SubElement(suite, "testcase", classname="crosstrace.setup", name="setup", time="0")
+        problems = _xml("\n".join(x for p in rep["paths"] for x in p.get("problems") or []))
+        ET.SubElement(case, "error", message=_xml(rep.get("setup_reason") or "replay is not stable"), type="setup_error").text = problems or None
+        counts["tests"] += 1
+        counts["errors"] += 1
+    root = ET.Element("testsuites")
+    for el in (root, suite):
+        for k, v in counts.items():
+            el.set(k, str(v))
+    root.append(suite)
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
 
 
 def save(rep, reports_dir):

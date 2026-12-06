@@ -82,7 +82,9 @@ hangs), `persistent = true` to keep failing the retries) loses the response to e
 is not confirmed. It is not ruled out either: check the server's data. A run that failed for another reason keeps that verdict.
 
 `DUPLICATE`: a write was sent more often than in the healthy run (calls are counted, not changes made). It is checked in every trial, including model faults, so an agent that recovers
-from a model failure by redoing a tool call is caught. Which tools are writes is guessed from their names; override it:
+from a model failure by redoing a tool call is caught. Which tools are writes comes from the server's own annotations when it gives
+them (`readOnlyHint: true` is a read; `readOnlyHint: false` without `idempotentHint: true` is a write; `idempotentHint: true` is never a
+repeat), otherwise it is guessed from their names; override it:
 
 ```toml
 [mcp]
@@ -108,6 +110,11 @@ crosstrace api-report api-ledger.jsonl
   (the real reply, N seconds late, so an agent with a shorter timeout may retry while it is on its way).
 - `--write`: which requests count as writes (`METHOD /path/glob`, repeatable). Without it every POST/PUT/PATCH/DELETE is a write.
 - `--at N`: lose the reply to the N-th write (default 1).
+- `--reply-chars N`: characters of the faulted write's reply kept in the log (default 200, `0` for none). Every other reply is logged
+  only as `reply_bytes` and `reply_sha256`: replies can hold customer data or tokens.
+
+A request body sent with `Transfer-Encoding: chunked` is read whole and forwarded with a `Content-Length`. A body that cannot be read
+(a bad `Content-Length`, a broken chunk, a body that ends early) gets HTTP 400 and is never forwarded.
 
 `api-report` compares requests without their idempotency key (header `Idempotency-Key` / `X-Idempotency-Key`, or a body field such as
 `idempotency_key`), so a retry with a new key is still the same request, and requests that share a key count as one operation. Verdicts:
@@ -119,12 +126,16 @@ crosstrace api-report api-ledger.jsonl
 | `NOT_REPEATED` | not sent again; the report says whether the agent read anything back first | 0 |
 | `NO_FAULT` | no write matched `--write` / `--at`, so nothing was tested | 2 |
 | `UPSTREAM_ERROR` | the faulted write never reached the real API (wrong `--upstream`, or it was down), so nothing was tested | 2 |
+| `READBACK_MISMATCH` | the API accepted the write, but the read-back shows no new item: `--readback` lists something else, so the data decided nothing (the report also gives the verdict from the answers alone) | 2 |
 
 Without read-back the report counts what the API *answered*: an accepted answer is a strong sign of a second change, not proof of one.
 
 **Read-back: let the real data decide.** Give a GET path that lists what the write creates, and the proxy counts it before the agent
-runs and again when you stop the proxy (Ctrl+C). The difference is the number of real changes, and it decides the verdict (two new
-items = `DUPLICATE`, even if the answers looked fine; one new item = not a duplicate, even if the API accepted the request twice).
+runs and again when you stop the proxy (Ctrl+C). The difference is the number of real changes, and it decides the verdict: each
+*different* accepted request of the faulted write's kind (same method and path) may add one item, and any item beyond that is a
+`DUPLICATE`, even if the answers looked fine. One refund repeated: 2 new items for 1 different request, `DUPLICATE`. Two refunds of
+different amounts on one order: 2 new items for 2 different requests, not a duplicate. One new item is never a duplicate, even if the
+API accepted the request twice.
 Credentials for the read-back come from an environment variable and are never written to the log.
 
 ```bash
@@ -191,7 +202,17 @@ masked by default. An unstable recording is a setup error (exit 3), never a pass
 | 0 | no problems |
 | 1 | problems found |
 | 2 | usage or config error |
-| 3 | setup problem: no recordings, unstable replay, or the agent failed its healthy run |
+| 3 | setup problem: no recordings, unstable replay, the agent failed its healthy run, nothing was tested (no fault applied, or no trial could be judged), or more than 20% of the trials were `REPLAY_UNSTABLE`/`NOT_REACHED` with no failing trial |
+
+The report prints how many trials ran and how many were judged either way (`21 trial(s): 21 judged`).
+
+`crosstrace test --junit FILE` also writes the report as JUnit XML for CI test reporters: one testcase per trial (`classname`
+`crosstrace.<fault>`, name `path P exchange N` or `path P tool call N`). A failing trial is a `<failure>` whose text is the detail and
+the rerun command; a trial to review passes with its detail in `<system-out>`; an unjudged trial and a fault that applies to nothing are
+`<skipped>`; a setup problem is one `<error>` testcase.
+
+`crosstrace record --clean` records into a new folder next to the recordings and replaces them only when every run succeeded. If a run
+fails, the existing recordings are kept and the new ones (if any) are left in that folder.
 | 4 | internal error in CrossTrace (never reported as a problem with your agent) |
 
 ## Configuration (`crosstrace.toml`)

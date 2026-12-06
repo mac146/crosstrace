@@ -54,7 +54,10 @@ async def _read_chunked(reader):
         size_line = await reader.readline()
         if not size_line:
             raise asyncio.IncompleteReadError(bytes(out), None)
-        size = int(size_line.split(b";", 1)[0].strip() or b"0", 16)
+        try:
+            size = int(size_line.split(b";", 1)[0].strip() or b"0", 16)
+        except ValueError:
+            raise BadRequest(f"bad chunk size line: {size_line[:80]!r}")
         if size == 0:
             while (await reader.readline()) not in (b"\r\n", b"\n", b""):   # trailers
                 pass
@@ -88,7 +91,10 @@ async def read_request(reader):
     if (req.header("transfer-encoding") or "").lower() == "chunked":
         req.body = await _read_chunked(reader)
     else:
-        n = int(req.header("content-length") or 0)
+        length = (req.header("content-length") or "0").strip()
+        if not (length.isascii() and length.isdigit()):
+            raise BadRequest(f"bad Content-Length: {length[:40]!r}")
+        n = int(length)
         req.body = await reader.readexactly(n) if n else b""
     return req
 

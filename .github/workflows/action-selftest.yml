@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: ct
-        uses: mac146/crosstrace@main          # exactly as in the README
+        uses: ./                              # this commit's action, so a pull request's change to it is what gets tested
         continue-on-error: true
         with:
           working-directory: examples/broken_agents

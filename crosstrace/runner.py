@@ -429,17 +429,19 @@ def trial(spec, recording, fault, at, heal_after=1, path=0, timeout_s=None, cont
     return actions.judge(res, baseline, o.actions, *effective_lists(spec.mcp, calls))
 
 
-def tool_trial(spec, recording, fault, at, path=0, timeout_s=None, real_tools=False):
+def tool_trial(spec, recording, fault, at, path=0, timeout_s=None, real_tools=False, continuation=True):
     """Lose the response to the `at`-th MCP tool call (the tool ran, the agent never hears) and see what the agent does next.
 
-    With real_tools the MCP servers really run (the model is still replayed), so a retry makes the server do the work a second time."""
+    With real_tools the MCP servers really run (the model is still replayed), so a retry makes the server do the work a second time.
+    A real tool can answer differently from the recording, so the agent's next model request may match nothing recorded: with real_tools,
+    continuation answers it, or the agent would get CrossTrace's own 502 and the trial would blame the agent for it."""
     f = make_fault(fault) if isinstance(fault, str) else fault
     calls = _mcp_calls(recording)
     if not calls or not 0 <= at < len(tool_calls(calls)):
         return TrialResult(path=path, fault=f.name, at=at, verdict="N/A", detail=f"{f.name} does not apply: no MCP tool call {at} recorded")
     server, local = locate(calls, at)           # each server counts its own calls, so the fault names a server and its n-th call
     control_fault = {"name": f.name, "at": local, "server": server, "how": f.p["how"], "persistent": f.p["persistent"]}
-    with ProxyThread(mode="replay", recording=recording, masks=spec.masks) as p, \
+    with ProxyThread(mode="replay", recording=recording, masks=spec.masks, continuation=continuation and real_tools) as p, \
             McpRun(spec, "replay", calls, control_fault, real=real_tools) as m:
         o = run_agent(spec, p.base_url, replay=True, timeout_s=timeout_s, mcp_control=m)
         ledger = _own_calls(m.ledger(), p.requests)
@@ -495,7 +497,8 @@ def run_planned(spec_for, recordings, planned, timeout_s, jobs=1, progress=None,
         pi, fs, k = item
         f = make_fault(fs.name, **effective_params(fs.name, fs.params, timeout_s))
         if f.tool_fault:
-            r = tool_trial(spec_for(pi), recordings[pi], f, k, path=pi, timeout_s=timeout_s, real_tools=real_tools)
+            r = tool_trial(spec_for(pi), recordings[pi], f, k, path=pi, timeout_s=timeout_s, real_tools=real_tools,
+                           continuation=continuation)
         else:
             r = trial(spec_for(pi), recordings[pi], f, k, heal_after=fs.heal, path=pi, timeout_s=timeout_s, continuation=continuation,
                       live_keys=live_keys, live_max_calls=live_max_calls)

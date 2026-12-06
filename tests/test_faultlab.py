@@ -1,5 +1,7 @@
 import pytest
 
+pytest.importorskip("opentelemetry", reason="research prototype test: pip install -r requirements-dev.txt")
+
 from agent import dns
 from agent.tracing import Tracing
 from collectors import store

@@ -15,11 +15,13 @@ import inspect
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 
 from crosstrace import __version__, config as C, report as R, runner
-from crosstrace.mcp.ledger import defaulted_note, effective_lists, is_write, tool_calls
+from crosstrace.mcp.ledger import defaulted_note, effective_lists, is_write, reply_failed, reply_text, tool_calls
 from crosstrace.proxy.faults import CATALOG, make_fault
 from crosstrace.proxy.recording import Recording
 from crosstrace import actions
@@ -70,15 +72,25 @@ def spec_for(cfg, command, timeout_s=None):
                             masks=cfg.masks, mcp=cfg.mcp, tool_map=cfg.tools)
 
 
+def is_local(url):
+    """True for an upstream on this machine (a mock or a local model server): recording against it spends no API key."""
+    import urllib.parse
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
 def cmd_record(a):
     cfg = C.load(a.config)
     os.makedirs(cfg.recordings_dir, exist_ok=True)
-    if a.clean:
-        for p in glob.glob(os.path.join(cfg.recordings_dir, "*.json")):
-            os.remove(p)
+    # --clean records into a new folder next to the recordings and swaps only when every run succeeded: a failing provider or agent
+    # must never cost the user the recordings they have
+    out_dir = tempfile.mkdtemp(prefix="recordings.new-", dir=os.path.dirname(os.path.abspath(cfg.recordings_dir))) if a.clean else cfg.recordings_dir
     runs = a.runs or cfg.runs
-    print(f"recording {len(cfg.inputs)} input(s) x {runs} run(s) against the real providers"
-          + (f" ({', '.join(f'{k}={v}' for k, v in cfg.upstreams.items())})" if cfg.upstreams else "") + "; this uses your API keys")
+    local = bool(cfg.upstreams) and all(is_local(u) for u in cfg.upstreams.values())
+    print(f"recording {len(cfg.inputs)} input(s) x {runs} run(s) against "
+          + (f"local upstreams ({', '.join(f'{k}={v}' for k, v in cfg.upstreams.items())}): no API key is spent" if local else
+             "the real providers" + (f" ({', '.join(f'{k}={v}' for k, v in cfg.upstreams.items())})" if cfg.upstreams else "")
+             + "; this uses your API keys"))
     status, saved = EXIT_OK, 0
     for inp in cfg.inputs:
         for n in range(runs):
@@ -91,7 +103,7 @@ def cmd_record(a):
                 status = EXIT_SETUP
                 continue
             rec.meta["input"] = inp
-            path = os.path.join(cfg.recordings_dir, name)
+            path = os.path.join(out_dir, name)
             rec.save(path)
             saved += 1
             st = runner.stability(spec_for(cfg, cmd), rec, runs=2)
@@ -100,9 +112,16 @@ def cmd_record(a):
             mcp_calls = tool_calls(recorded)
             w, r, _ = effective_lists(cfg.mcp, recorded)
             writes = sum(is_write(c["params"]["name"], w, r) for c in mcp_calls)
+            failed = [c for c in mcp_calls if is_write(c["params"]["name"], w, r) and reply_failed(c)]
             print(f"  {name}: {len(rec.exchanges)} model calls ({streamed} streamed)"
                   + (f", {len(mcp_calls)} MCP tool calls ({writes} writes)" if mcp_calls else "")
-                  + f", {rec.meta['seconds']:.1f} s, replay " + ("stable" if st["stable"] else "NOT stable"))
+                  + f", {rec.meta['seconds']:.1f} s, replay " + ("NOT stable" if not st["stable"] else
+                                                                  "stable, but a write FAILED in this run" if failed else "stable"))
+            for c in failed[:3]:
+                print(f"    write {c['params']['name']} answered with an error: {reply_text(c) or '(no text)'}. This run is not a healthy "
+                      f"run of that write, so its trials would test the wrong thing: fix the tool or its test account, then record again")
+            if failed:
+                status = EXIT_SETUP
             fails = rec.meta.get("upstream_failures", [])
             if fails:
                 print(f"    note: the real provider failed {len(fails)} time(s) during this run "
@@ -114,6 +133,22 @@ def cmd_record(a):
                 print(f"    {p}")
             if not st["stable"]:
                 status = EXIT_SETUP
+    if a.clean:
+        if status == EXIT_OK and saved:
+            for p in glob.glob(os.path.join(cfg.recordings_dir, "*.json")):
+                os.remove(p)
+            for p in glob.glob(os.path.join(out_dir, "*.json")):
+                os.replace(p, os.path.join(cfg.recordings_dir, os.path.basename(p)))
+            shutil.rmtree(out_dir, ignore_errors=True)
+        else:
+            kept = len(glob.glob(os.path.join(cfg.recordings_dir, "*.json")))
+            if saved:
+                err(f"--clean: not every run succeeded, so your {kept} existing recording(s) in {os.path.relpath(cfg.recordings_dir)} were "
+                    f"kept; the {saved} new one(s) are in {os.path.relpath(out_dir)} (move them in yourself if you want them)")
+            else:
+                shutil.rmtree(out_dir, ignore_errors=True)
+                err(f"--clean: no run succeeded, so your {kept} existing recording(s) in {os.path.relpath(cfg.recordings_dir)} were kept")
+            return status
     if saved:
         print(f"{saved} recording(s) in {os.path.relpath(cfg.recordings_dir)}: they contain your prompts and the model's answers; review "
               f"them, then commit them so CI can replay without API keys")
@@ -179,10 +214,18 @@ def cmd_check(a):
         os.makedirs(os.path.join(os.path.dirname(os.path.abspath(path)), C.STATE_DIR, "recordings"), exist_ok=True)
         print(f"wrote {os.path.basename(path)}")
     cfg = C.load(a.config)
-    if not load_recordings(cfg)[0]:
+    files, recs = load_recordings(cfg)
+    if not files:
         status = cmd_record(argparse.Namespace(config=a.config, runs=None, clean=False))
         if status != EXIT_OK:
             return status
+    elif a.input:
+        recorded = {r.meta.get("input") for r in recs}
+        new = [x for x in a.input if x not in recorded]
+        if new:
+            err(f"--input {json.dumps(new[0])} was not recorded: check tests the existing recordings "
+                f"({', '.join(json.dumps(x) for x in sorted(recorded - {None})) or 'recorded without an input'}). To test it, put it in "
+                f"[agent] inputs in {os.path.basename(path)} and run `crosstrace record --clean`")
     args = build_parser().parse_args(["test", "--mode", "cutoff"] + (["--no-save"] if a.no_save else []))
     args.config, args.summary = a.config, True
     return cmd_test(args)
@@ -259,7 +302,7 @@ def cmd_test(a):
     def progress(r):
         done[0] += 1
         if r.verdict in PROBLEM:
-            log(f"  [{done[0]}/{len(planned)}] {r.fault} at path {r.path} exchange {r.at}: {r.verdict}")
+            log(f"  [{done[0]}/{len(planned)}] {r.fault} at {R._where({'fault': r.fault, 'path': r.path, 'at': r.at})}: {r.verdict}")
 
     live_keys = None
     if a.live:
@@ -292,6 +335,9 @@ def cmd_test(a):
     if a.md:
         with open(a.md, "a", encoding="utf-8") as f:            # append: works with $GITHUB_STEP_SUMMARY
             f.write(R.render_markdown(rep))
+    if a.junit:
+        with open(a.junit, "w", encoding="utf-8") as f:
+            f.write(R.render_junit(rep))
     return {"ok": EXIT_OK, "problems": EXIT_PROBLEMS, "setup_error": EXIT_SETUP}[rep["status"]]
 
 
@@ -338,7 +384,7 @@ def build_parser():
     p.set_defaults(fn=cmd_init)
     p = sub.add_parser("record", help="record healthy runs (real API calls)")
     p.add_argument("--runs", type=int, help="runs per input (default: [record] runs)")
-    p.add_argument("--clean", action="store_true", help="delete existing recordings first")
+    p.add_argument("--clean", action="store_true", help="replace the existing recordings, only once every new run has succeeded")
     p.set_defaults(fn=cmd_record)
     p = sub.add_parser("test", help="replay with faults and report")
     p.add_argument("--mode", default="pr", help="pr (default, fast) or nightly (all faults, all exchanges)")
@@ -349,6 +395,7 @@ def build_parser():
     p.add_argument("--seed", type=int, default=0, help="sampling seed for pr mode (default 0: same trials every run)")
     p.add_argument("--json", help="also write the JSON report here")
     p.add_argument("--md", help="append the Markdown report here (e.g. $GITHUB_STEP_SUMMARY)")
+    p.add_argument("--junit", help="also write a JUnit XML report here (one testcase per trial) for CI test reporters")
     p.add_argument("--no-continue", action="store_true", help="do not answer requests that match nothing recorded after a fault (a 502 instead)")
     p.add_argument("--live", action="store_true", help="send requests that match nothing recorded after a fault to the REAL provider with the key in "
                    "OPENAI_API_KEY / ANTHROPIC_API_KEY, so an agent's re-prompt is answered by a real model (spends money)")
