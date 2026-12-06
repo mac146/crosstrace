@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from crosstrace import config as C, runner
-from crosstrace.mcp.ledger import args_key, effective_lists, excess_writes, is_write, reply_failed, reply_text, same_call, split_key, tool_calls, tool_hints
+from crosstrace.mcp.ledger import args_key, defaulted_note, defaulted_reads, effective_lists, excess_writes, is_write, reply_failed, reply_text, same_call, split_key, tool_calls, tool_hints
 from crosstrace.mcp.verdict import classify_tool, write_check
 from crosstrace.cli import answer
 from crosstrace.verdict import PROBLEM, REVIEW
@@ -72,6 +72,38 @@ def test_the_real_browser_server_tool_names_are_classified_as_documented():
     assert not any(is_write(n) for n in PLAYWRIGHT_TOOLS["read"])
     assert not any(is_write(n) for n in PLAYWRIGHT_TOOLS["ambiguous"])                   # reads by default; the config lists fix it
     assert all(is_write(n, writes=PLAYWRIGHT_TOOLS["ambiguous"]) for n in PLAYWRIGHT_TOOLS["ambiguous"])
+
+
+# 28 typical finance and records tool names (code review, Dec 2026). The first 18 used to count as reads, so a repeat was never flagged.
+MONEY_TOOLS_ONCE_MISSED = ["capture_payment", "confirm_payment_intent", "void_invoice", "finalize_invoice", "issue_credit", "debit_account",
+                           "withdraw_funds", "close_account", "update_order_status", "set_status", "send_details", "mark_paid",
+                           "adjust_inventory", "run_payout", "trigger_payout", "start_workflow", "apply_discount", "record_payment"]
+MONEY_TOOLS_ALREADY_WRITES = ["create_refund", "refund", "approve_request", "cancel_subscription", "stripe_create_charge",
+                              "shopify_refund_order", "execute_sql", "fulfill_order", "ship_order", "post_journal_entry"]
+MONEY_READS = ["get_payment", "get_invoice_status", "list_refunds", "list_payouts", "search_orders", "searchCustomers", "read_ledger",
+               "fetch_balance", "fetch_payment_intent", "get_order_details", "refund_status", "payment_status", "order_history",
+               "check_balance", "lookup_customer", "describe_account", "view_transfer", "shipping_status", "deposit_info"]
+
+
+def test_money_and_records_tool_names_are_classified():
+    assert len(MONEY_TOOLS_ONCE_MISSED) + len(MONEY_TOOLS_ALREADY_WRITES) == 28
+    assert [n for n in MONEY_TOOLS_ONCE_MISSED + MONEY_TOOLS_ALREADY_WRITES if not is_write(n)] == []
+    assert [n for n in MONEY_READS if is_write(n)] == []
+
+
+def test_tools_that_default_to_read_are_listed():
+    names = ["browser_hover", "capture_payment", "get_order", "frobnicate", "frobnicate", "sync_ledger", "sync_crm"]
+    assert defaulted_reads(names) == ["browser_hover", "frobnicate", "sync_crm", "sync_ledger"]
+    assert defaulted_reads(names, writes=["sync_crm"], reads=["frobnicate"]) == ["browser_hover", "sync_ledger"]
+    note = defaulted_note(defaulted_reads(names))
+    assert "sync_ledger" in note and "[mcp] writes" in note and defaulted_note([]) is None
+
+
+def test_the_in_process_duplicate_check_uses_the_same_heuristic():
+    from crosstrace import actions
+    healthy = [("capture_payment", args_key({"id": "pi_1"}))]
+    res = actions.judge(TrialResult(path=0, fault="stream_cut_clean", at=0, verdict="RECOVERED", detail="ok"), healthy, healthy * 2)
+    assert res.verdict == "DUPLICATE"
 
 
 def test_config_lists_override_the_heuristic():

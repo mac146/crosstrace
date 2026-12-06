@@ -49,6 +49,8 @@ class AgentSpec:
             env.update(mcp_control.env)
         if replay:      # replay needs no real key (nothing leaves the machine), but SDKs refuse to start without one
             env.update(OPENAI_API_KEY="sk-crosstrace-replay", ANTHROPIC_API_KEY="sk-ant-crosstrace-replay")
+        # stdout goes to a file, and Python on Windows would write it in cp1252: an agent printing "→" would crash only under CrossTrace
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         return env
 
 
@@ -63,14 +65,92 @@ class RunOutcome:
     actions: list = None            # tool functions that really ran (see crosstrace.actions); None: not observed
 
 
-def _kill(proc):
+def _kill(proc, job=None):
+    """Kill the agent and everything it started. POSIX: its process group. Windows: its Job Object, or `taskkill /T` without one, since
+    proc.kill() would leave the children of a wrapper (`uv run`, `npm run`, a venv launcher) running, and calling real tools."""
     try:
         if sys.platform != "win32":
             os.killpg(proc.pid, signal.SIGKILL)
+        elif job is not None:
+            job.kill()
         else:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             proc.kill()
-    except (ProcessLookupError, PermissionError):
+    except (ProcessLookupError, PermissionError, OSError):
         pass
+
+
+class _WinJob:
+    """A Windows Job Object that holds the agent and all its descendants. KILL_ON_JOB_CLOSE: closing the handle (or CrossTrace exiting)
+    kills whatever is still in it. The agent starts suspended and is resumed only once it is in the job, so nothing it starts escapes."""
+    CREATE_SUSPENDED = 0x4
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                        ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t),
+                        ("ActiveProcessLimit", wintypes.DWORD), ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._k32, self._ntdll = k32, ctypes.WinDLL("ntdll")
+        self._ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+        self.handle = k32.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise OSError(ctypes.get_last_error(), "CreateJobObject failed")
+        info = Extended()
+        info.BasicLimitInformation.LimitFlags = 0x2000                    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info)):   # JobObjectExtendedLimitInformation
+            err = ctypes.get_last_error()
+            self.close()
+            raise OSError(err, "SetInformationJobObject failed")
+
+    def adopt(self, proc):
+        """Put a process started with CREATE_SUSPENDED in the job, then let it run. False: it could not be put in the job (it runs anyway)."""
+        ok = bool(self._k32.AssignProcessToJobObject(self.handle, int(proc._handle)))
+        self._ntdll.NtResumeProcess(int(proc._handle))
+        return ok
+
+    def kill(self):
+        if self.handle:
+            self._k32.TerminateJobObject(self.handle, 1)
+
+    def close(self):
+        if self.handle:
+            self._k32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _start(argv, **kw):
+    """Popen the agent so that _kill can stop its whole process tree: (proc, job or None)."""
+    if sys.platform != "win32":
+        return subprocess.Popen(argv, start_new_session=True, **kw), None
+    try:
+        job = _WinJob()
+    except (OSError, AttributeError):
+        return subprocess.Popen(argv, **kw), None             # _kill falls back to taskkill /T
+    try:
+        proc = subprocess.Popen(argv, creationflags=_WinJob.CREATE_SUSPENDED, **kw)
+    except BaseException:
+        job.close()
+        raise
+    if not job.adopt(proc):
+        job.close()
+        return proc, None
+    return proc, job
 
 
 def resolve_command(command, path):
@@ -87,27 +167,32 @@ def resolve_command(command, path):
 def run_agent(spec, base_url, replay, watch=None, poll_s=0.05, timeout_s=None, mcp_control=None, tools=None, stand_in=None):
     """Run the agent once. watch(): returns a reason string to stop it early (verdict already decided), else None."""
     timeout_s = timeout_s or spec.timeout_s
-    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+    # UTF-8 whatever the locale: an agent's curly quote would otherwise fail to decode as cp1252 on Windows (an internal error)
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
+            tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
         t0 = time.monotonic()
         env = spec.environ(base_url, replay, mcp_control)
         probe_dir = tempfile.mkdtemp(prefix="crosstrace-probe-") if tools else None
         if probe_dir:
             env = actions.probe_env(env, tools, os.path.join(probe_dir, "actions.jsonl"))
-        proc = subprocess.Popen(resolve_command(spec.command, env.get("PATH")), cwd=spec.cwd, env=env, stdout=out, stderr=err, text=True,
-                                start_new_session=(sys.platform != "win32"))
+        proc, job = _start(resolve_command(spec.command, env.get("PATH")), cwd=spec.cwd, env=env, stdout=out, stderr=err, text=True)
         timed_out, stopped = False, None
-        while proc.poll() is None:
-            if time.monotonic() - t0 > timeout_s:
-                timed_out = True
-                _kill(proc)
-                break
-            if watch is not None:
-                stopped = watch()
-                if stopped:
-                    _kill(proc)
+        try:
+            while proc.poll() is None:
+                if time.monotonic() - t0 > timeout_s:
+                    timed_out = True
+                    _kill(proc, job)
                     break
-            time.sleep(poll_s)
-        proc.wait()
+                if watch is not None:
+                    stopped = watch()
+                    if stopped:
+                        _kill(proc, job)
+                        break
+                time.sleep(poll_s)
+            proc.wait()
+        finally:
+            if job is not None:
+                job.close()                 # kills anything the agent left running (KILL_ON_JOB_CLOSE)
         secs = time.monotonic() - t0
         out.seek(0)
         err.seek(0)

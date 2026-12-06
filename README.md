@@ -121,11 +121,14 @@ between good and deliberately broken. Its recording (made against a local mock p
 
 ```bash
 git clone https://github.com/mac146/crosstrace && cd crosstrace
+python3 -m venv .venv && . .venv/bin/activate     # Windows: py -m venv .venv, then .venv\Scripts\activate
 pip install . openai
 cd examples/broken_agents
 crosstrace test                                   # the naive agent: hidden failures, exit code 1
-sed -i 's/"naive"/"good"/' crosstrace.toml && crosstrace test     # the same recording, a fixed agent: exit code 0
+crosstrace --config crosstrace.good.toml test     # the same recording, a fixed agent: exit code 0
 ```
+
+The example's command is `python`, which the venv provides (a stock macOS or Ubuntu only has `python3`).
 
 To reproduce the LangGraph results above, record the agent once with an OpenAI-compatible key (an OpenRouter key works as is, a few
 cents), then test:

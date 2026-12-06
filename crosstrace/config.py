@@ -2,6 +2,7 @@
 
 TOML because Python 3.11+ reads it natively (no dependency) and it is typed.
 """
+import json
 import os
 import shlex
 import tomllib
@@ -212,7 +213,7 @@ def parse(d, root):
     _check_keys("[agent]", agent, {"command", "inputs", "timeout_s", "cwd", "env", "sdk"})
     cmd = agent.get("command")
     if isinstance(cmd, str):
-        cmd = shlex.split(cmd)
+        cmd = split_command(cmd)
     if not cmd or not all(isinstance(c, str) for c in cmd):
         raise ConfigError("[agent] command is required: a list like [\"python\", \"agent.py\", \"{input}\"] or a string")
     inputs = agent.get("inputs") or [""]
@@ -265,4 +266,13 @@ def parse(d, root):
 
 
 def template(command):
-    return TEMPLATE.replace("{command}", "[" + ", ".join(f'"{c}"' for c in command) + "]")
+    # a JSON string is a valid TOML basic string: backslashes (Windows paths) and double quotes are escaped
+    return TEMPLATE.replace("{command}", "[" + ", ".join(json.dumps(c, ensure_ascii=False) for c in command) + "]")
+
+
+def split_command(text):
+    """argv for a command given as one string (`init --command`). On Windows, POSIX rules would eat the backslashes of a path
+    (C:\\proj\\python.exe -> C:projpython.exe), so it is split the Windows way and the quotes around a part are removed."""
+    if os.name != "nt":
+        return shlex.split(text)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in shlex.split(text, posix=False)]

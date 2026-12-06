@@ -15,12 +15,11 @@ import inspect
 import json
 import os
 import re
-import shlex
 import sys
 import time
 
 from crosstrace import __version__, config as C, report as R, runner
-from crosstrace.mcp.ledger import effective_lists, is_write, tool_calls
+from crosstrace.mcp.ledger import defaulted_note, effective_lists, is_write, tool_calls
 from crosstrace.proxy.faults import CATALOG, make_fault
 from crosstrace.proxy.recording import Recording
 from crosstrace import actions
@@ -53,7 +52,7 @@ def cmd_init(a):
     if os.path.exists(path) and not a.force:
         err(f"{C.CONFIG_NAME} already exists (use --force to overwrite)")
         return EXIT_USAGE
-    command = shlex.split(a.command) if a.command else ["python", "agent.py", "{input}"]
+    command = C.split_command(a.command) if a.command else ["python", "agent.py", "{input}"]
     with open(path, "w", encoding="utf-8") as f:
         f.write(C.template(command))
     os.makedirs(os.path.join(C.STATE_DIR, "recordings"), exist_ok=True)
@@ -108,6 +107,9 @@ def cmd_record(a):
             if fails:
                 print(f"    note: the real provider failed {len(fails)} time(s) during this run "
                       f"({', '.join(sorted({f['error'] for f in fails}))}) and your agent retried; only the successful attempts were recorded")
+            note = defaulted_note(R.recorded_defaulted_reads(rec, cfg.mcp))
+            if note:
+                print(f"    note: tools {note}")
             for p in st["problems"]:
                 print(f"    {p}")
             if not st["stable"]:

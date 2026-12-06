@@ -6,6 +6,7 @@ import time
 
 from crosstrace import __version__
 from crosstrace.fixes import advice, churn_advice, describe_sdk
+from crosstrace.mcp.ledger import defaulted_note, defaulted_reads, effective_lists, tool_calls
 from crosstrace.proxy.faults import TOOL_FAULTS
 from crosstrace.verdict import ORDER, PROBLEM, REVIEW, SETUP
 
@@ -16,6 +17,15 @@ def _where(t):
     """"path 0 exchange 2" for a model call, "path 0 tool call 1" for an MCP tool call."""
     unit = "tool call" if t["fault"].split("!")[0] in TOOL_FAULTS else "exchange"
     return f"path {t['path']} {unit} {t['at']}"
+
+
+def recorded_defaulted_reads(recording, mcp_config):
+    """The tools of a recording (MCP tools it called, tools the model was offered) that count as reads only because of their names."""
+    from crosstrace.actions import tool_names
+    calls = (recording.meta.get("mcp") or {}).get("calls") or []
+    writes, reads, _ = effective_lists(mcp_config, calls)
+    names = [(c.get("params") or {}).get("name") for c in tool_calls(calls)] + tool_names(recording)
+    return defaulted_reads(names, writes, reads)
 
 
 def build(cfg, mode, recordings, stability, results, seconds, seed, not_applicable=None):
@@ -43,6 +53,7 @@ def build(cfg, mode, recordings, stability, results, seconds, seed, not_applicab
         fixes.setdefault(", ".join(vs), []).append(line)
     if churn:
         fixes.setdefault("CHURN", [churn_advice(churn[0].get("requests"), cfg.sdk)])
+    defaulted = sorted({n for r in recordings for n in recorded_defaulted_reads(r, getattr(cfg, "mcp", None))})
     sdk_note = describe_sdk(next((r.requests for r in failing + review if r.requests), None) or (churn[0].get("requests") if churn else None), cfg.sdk)
 
     def trial_json(r, full):
@@ -67,6 +78,7 @@ def build(cfg, mode, recordings, stability, results, seconds, seed, not_applicab
         "faults": {name: {"counts": f["counts"], "applicable": f["applicable"],
                           "worst": min(f["counts"], key=ORDER.index)} for name, f in faults.items()},
         "not_applicable": dict(not_applicable or {}),
+        "defaulted_reads": defaulted,
         "trials": [trial_json(r, r.verdict in PROBLEM | REVIEW) for r in results],
         "failing": len(failing), "review": len(review),
         "fixes": fixes,
@@ -138,6 +150,9 @@ def render_text(rep):
     churn = [p for p in rep["paths"] if p.get("churn")]
     if churn:
         out.append(f"{yel}! connection churn{end}  {churn[0]['connections_per_call']} new connections per model call")
+    note = defaulted_note(rep.get("defaulted_reads") or [])
+    if note:
+        out.append(f"{yel}! tools{end} {note}")
     out.append("")
     if rep["fixes"]:
         out.append(f"{bold}How to fix{end}")
@@ -178,6 +193,9 @@ def render_markdown(rep):
     churn = [p for p in rep["paths"] if p.get("churn")]
     if churn:
         out += ["", f"⚠️ **Connection churn:** {churn[0]['connections_per_call']} new connections per model call."]
+    note = defaulted_note(rep.get("defaulted_reads") or [])
+    if note:
+        out += ["", f"⚠️ **Tools {note}**"]
     if rep["fixes"]:
         out += ["", "<details><summary>How to fix</summary>", ""] + ([f"_{rep['sdk_note']}_", ""] if rep.get("sdk_note") else [])
         for v, lines in rep["fixes"].items():

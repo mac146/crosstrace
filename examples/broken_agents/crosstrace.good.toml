@@ -1,0 +1,10 @@
+# The same example with the agent's failure handling fixed (--mode good). It replays the same recordings as crosstrace.toml:
+#   crosstrace --config crosstrace.good.toml test    -> no problems, exit 0
+
+[agent]
+command = ["python", "agent.py", "--mode", "good", "--question", "{input}"]
+inputs = ["Where is order 42 and when will it arrive?"]
+timeout_s = 60
+
+[test]
+trial_timeout_s = 15

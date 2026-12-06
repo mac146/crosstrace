@@ -13,7 +13,16 @@ WRITE_WORDS = {"create", "send", "submit", "pay", "charge", "refund", "delete", 
                # browser tools: a key press can submit a form, a script can do anything, a drag or drop can trigger an action
                "press", "evaluate", "drag", "drop", "unsafe",
                # data and deployment verbs that are never reads
-               "upsert", "replace", "overwrite", "truncate", "grant", "revoke", "deploy", "kill"}
+               "upsert", "replace", "overwrite", "truncate", "grant", "revoke", "deploy", "kill",
+               # money and records verbs that are rarely nouns
+               "capture", "confirm", "void", "finalize", "withdraw", "deposit", "archive", "adjust", "payout", "trigger", "apply", "ship",
+               "fulfill", "enable", "disable"}
+# Verbs that are writes when they START the name, and then win over a trailing read noun ('update_order_status', 'send_details').
+# Words that are often nouns are here and not in WRITE_WORDS, so they do not make a write elsewhere in a name ('browser_close',
+# 'open_file', 'patient_record'). Write words that double as nouns ('refund', 'order', 'charge') are left out: 'refund_status' is a read.
+LEADING_VERBS = (WRITE_WORDS - {"refund", "order", "charge", "transfer", "post", "book", "email", "type", "press", "evaluate", "drag",
+                                "drop", "unsafe", "payout", "deposit", "ship"}) | {
+    "close", "credit", "debit", "issue", "mark", "run", "start", "record", "sign", "schedule", "file", "process", "reverse", "settle"}
 READ_WORDS = {"get", "list", "read", "search", "find", "lookup", "fetch", "status", "check", "view", "describe", "query", "show", "count",
               "info", "details", "history", "snapshot", "screenshot", "inspect", "preview", "validate", "verify"}
 
@@ -24,17 +33,45 @@ def tokens(name):
     return [t for t in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if t]
 
 
+def guess(name):
+    """What the name says: True (a write), False (a read) or None (nothing: it will be treated as a read)."""
+    t = tokens(name)
+    if not t:
+        return None
+    if t[0] in READ_WORDS:
+        return False
+    if t[0] in LEADING_VERBS:
+        return True
+    if t[-1] in READ_WORDS:
+        return False
+    if any(w in WRITE_WORDS for w in t):
+        return True
+    return False if any(w in READ_WORDS for w in t) else None
+
+
 def is_write(name, writes=(), reads=()):
-    """Config lists decide first. Otherwise: a read word first or last ('get_order', 'refund_status') makes it a read; any write word makes it
-    a write; an unknown name is treated as a read, so an unknown tool never causes a false DUPLICATE."""
+    """Config lists decide first. Otherwise: a read word first ('get_order') makes it a read; a write verb first ('update_order_status')
+    a write; a read word last ('refund_status') a read; any other write word a write. An unknown name is treated as a read, so an unknown
+    tool never causes a false DUPLICATE; `defaulted_reads` lists those, so the user can say which of them write."""
     if name in writes:
         return True
     if name in reads:
         return False
-    t = tokens(name)
-    if not t or t[0] in READ_WORDS or t[-1] in READ_WORDS:
-        return False
-    return any(w in WRITE_WORDS for w in t)
+    return bool(guess(name))
+
+
+def defaulted_reads(names, writes=(), reads=()):
+    """The tools counted as reads only because their names say nothing and no list or server hint names them (sorted, no repeats)."""
+    return sorted({n for n in names if n and n not in writes and n not in reads and guess(n) is None})
+
+
+def defaulted_note(names):
+    """One line telling the user which tools were treated as reads by default, or None."""
+    if not names:
+        return None
+    shown = ", ".join(names[:12]) + (f" and {len(names) - 12} more" if len(names) > 12 else "")
+    return (f"treated as reads because their names say nothing: {shown}. A read that runs twice is never flagged: list the ones that "
+            f"change something under [mcp] writes in crosstrace.toml, e.g. writes = {json.dumps(names[:2])}")
 
 
 def args_key(arguments):

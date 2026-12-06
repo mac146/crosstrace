@@ -12,6 +12,7 @@ run for real, many times (only MCP tools behind `crosstrace mcp-wrap` are answer
 tools). Use test accounts, sandboxes and throwaway data only. Never live keys or real records.
 
 ```bash
+python3 -m venv .venv && . .venv/bin/activate     # Windows: py -m venv .venv, then .venv\Scripts\activate
 pip install crosstrace
 crosstrace init --command "python agent.py {input}"
 crosstrace record     # runs your agent for real, once per input (uses your API key)

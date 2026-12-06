@@ -60,6 +60,39 @@ def test_init_writes_a_valid_config_and_refuses_to_overwrite(tmp_path, monkeypat
     assert code == 2 and "already exists" in e
 
 
+WIN_PY = r"C:\proj\.venv\Scripts\python.exe"
+
+
+@pytest.mark.parametrize("command", [
+    [WIN_PY, "agent.py", "{input}"],                                     # a backslash is an escape in a TOML basic string
+    ["python", "-c", 'print("hi")', "{input}"],                         # a double quote would end the string
+    [r"C:\Program Files\Py\python.exe", "-c", 'print("caf\u00e9 \\n")', "{input}"],
+])
+def test_the_written_config_loads_back_with_the_same_command(tmp_path, command):
+    (tmp_path / "crosstrace.toml").write_text(C.template(command), encoding="utf-8")
+    assert C.load(str(tmp_path / "crosstrace.toml")).command == command
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths are typed with backslashes only on Windows")
+@pytest.mark.parametrize("text,command", [
+    (WIN_PY + " agent.py {input}", [WIN_PY, "agent.py", "{input}"]),
+    (r'"C:\Program Files\Py\python.exe" agent.py "{input}"', [r"C:\Program Files\Py\python.exe", "agent.py", "{input}"]),
+])
+def test_init_keeps_the_backslashes_of_a_windows_path(tmp_path, monkeypatch, capsys, text, command):
+    monkeypatch.chdir(tmp_path)
+    assert run(capsys, "init", "--command", text)[0] == 0
+    assert C.load().command == command
+
+
+@pytest.mark.parametrize("command", [[WIN_PY, "agent.py", "{input}"], ["python", "-c", 'print("hi")', "{input}"]])
+def test_check_writes_a_config_that_loads(tmp_path, monkeypatch, capsys, command):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "cmd_record", lambda a: cli.EXIT_SETUP)          # stop after the config is written: nothing is run
+    assert run(capsys, "check", "--input", "where is order 42?", "--", *command)[0] == cli.EXIT_SETUP
+    cfg = C.load()
+    assert cfg.command == command and cfg.inputs == ["where is order 42?"]
+
+
 @pytest.mark.parametrize("text,needle", [
     ('[agent]\ncommand = ["a"]\ntimeout = 3\n', "unknown key(s) timeout"),
     ('[agent]\ncommand = ["a"]\n[modes.pr]\nfaults = ["stream_cutt"]\n', "unknown fault 'stream_cutt'"),
@@ -289,6 +322,20 @@ def test_the_report_says_which_sdk_it_wrote_the_advice_for():
     rep = R.build(cfg, mode, [rec], [{"stable": True, "problems": []}], [r], 1.0, 0, {})
     assert rep["sdk_note"].startswith("SDK: pydantic-ai (from the user-agent 'pydantic-ai/2.68.0'")
     assert "SDK: pydantic-ai" in R.for_terminal(R.render_text(rep)) and "SDK: pydantic-ai" in R.render_markdown(rep)
+
+
+def test_the_report_lists_the_tools_that_were_treated_as_reads_by_default():
+    from crosstrace import report as R
+    from crosstrace.proxy.recording import Recording
+    cfg = C.parse({"agent": {"command": ["python", "a.py"], "inputs": ["x"]}, "mcp": {"writes": ["sync_crm"]}}, ".")
+    offered = {"model": "m", "tools": [{"type": "function", "function": {"name": n}} for n in ("lookup_order", "frobnicate_account")]}
+    rec = Recording(exchanges=[Exchange(idx=0, path="/v1/chat/completions", provider="openai", key="k", state_key="s", request=offered,
+                                        status=200, headers=[], stream=False, body="{}")])
+    rec.meta["mcp"] = {"calls": [{"method": "tools/call", "params": {"name": n, "arguments": {}}} for n in ("sync_ledger", "sync_crm", "capture_payment")]}
+    rep = R.build(cfg, cfg.modes["pr"], [rec], [{"stable": True, "problems": []}], [], 1.0, 0, {})
+    assert rep["defaulted_reads"] == ["frobnicate_account", "sync_ledger"]       # not the listed write, nor names that say what they do
+    for text in (R.render_text(rep), R.render_markdown(rep)):
+        assert "treated as reads because their names say nothing: frobnicate_account, sync_ledger" in text and "[mcp] writes" in text
 
 
 def test_a_configured_trial_budget_is_raised_when_a_healthy_replay_would_barely_fit():
