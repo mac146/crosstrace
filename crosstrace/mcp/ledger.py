@@ -16,13 +16,20 @@ WRITE_WORDS = {"create", "send", "submit", "pay", "charge", "refund", "delete", 
                "upsert", "replace", "overwrite", "truncate", "grant", "revoke", "deploy", "kill",
                # money and records verbs that are rarely nouns
                "capture", "confirm", "void", "finalize", "withdraw", "deposit", "archive", "adjust", "payout", "trigger", "apply", "ship",
-               "fulfill", "enable", "disable"}
+               "fulfill", "enable", "disable",
+               # version control, accounts and infrastructure verbs that are not nouns ('git_reset', 'rotate_api_key', 'restart_server')
+               "edit", "reset", "checkout", "rebase", "revert", "stash", "rollback", "restart", "terminate", "rotate", "unsubscribe",
+               "subscribe", "tweet", "retweet", "unfollow", "mkdir", "rmdir", "install", "uninstall", "dispatch", "rerun", "reopen", "dismiss"}
 # Verbs that are writes when they START the name, and then win over a trailing read noun ('update_order_status', 'send_details').
 # Words that are often nouns are here and not in WRITE_WORDS, so they do not make a write elsewhere in a name ('browser_close',
 # 'open_file', 'patient_record'). Write words that double as nouns ('refund', 'order', 'charge') are left out: 'refund_status' is a read.
 LEADING_VERBS = (WRITE_WORDS - {"refund", "order", "charge", "transfer", "post", "book", "email", "type", "press", "evaluate", "drag",
                                 "drop", "unsafe", "payout", "deposit", "ship"}) | {
     "close", "credit", "debit", "issue", "mark", "run", "start", "record", "sign", "schedule", "file", "process", "reverse", "settle"}
+# Nouns as well as verbs: a write when they START the name ('tag_release', 'scale_deployment', 'label_issue'), but a trailing read word
+# wins ('sync_status', 'star_count', 'list_tags' stay reads).
+WEAK_LEADING = {"tag", "label", "scale", "star", "follow", "fork", "copy", "sync", "import", "store", "remember", "forget", "alter",
+                "invoke", "transition", "resolve"}
 READ_WORDS = {"get", "list", "read", "search", "find", "lookup", "fetch", "status", "check", "view", "describe", "query", "show", "count",
               "info", "details", "history", "snapshot", "screenshot", "inspect", "preview", "validate", "verify"}
 
@@ -40,10 +47,14 @@ def guess(name):
         return None
     if t[0] in READ_WORDS:
         return False
+    if t[0] == "open" and any(w in ("pull", "pr", "issue", "ticket") for w in t[1:]):     # 'open_pull_request' files one; 'open_file' reads
+        return True
     if t[0] in LEADING_VERBS:
         return True
     if t[-1] in READ_WORDS:
         return False
+    if t[0] in WEAK_LEADING:
+        return True
     if any(w in WRITE_WORDS for w in t):
         return True
     return False if any(w in READ_WORDS for w in t) else None

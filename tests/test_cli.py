@@ -331,11 +331,11 @@ def test_the_report_lists_the_tools_that_were_treated_as_reads_by_default():
     offered = {"model": "m", "tools": [{"type": "function", "function": {"name": n}} for n in ("lookup_order", "frobnicate_account")]}
     rec = Recording(exchanges=[Exchange(idx=0, path="/v1/chat/completions", provider="openai", key="k", state_key="s", request=offered,
                                         status=200, headers=[], stream=False, body="{}")])
-    rec.meta["mcp"] = {"calls": [{"method": "tools/call", "params": {"name": n, "arguments": {}}} for n in ("sync_ledger", "sync_crm", "capture_payment")]}
+    rec.meta["mcp"] = {"calls": [{"method": "tools/call", "params": {"name": n, "arguments": {}}} for n in ("ledger_sync", "sync_crm", "capture_payment")]}
     rep = R.build(cfg, cfg.modes["pr"], [rec], [{"stable": True, "problems": []}], [], 1.0, 0, {})
-    assert rep["defaulted_reads"] == ["frobnicate_account", "sync_ledger"]       # not the listed write, nor names that say what they do
+    assert rep["defaulted_reads"] == ["frobnicate_account", "ledger_sync"]       # not the listed write, nor names that say what they do
     for text in (R.render_text(rep), R.render_markdown(rep)):
-        assert "treated as reads because their names say nothing: frobnicate_account, sync_ledger" in text and "[mcp] writes" in text
+        assert "treated as reads because their names say nothing: frobnicate_account, ledger_sync" in text and "[mcp] writes" in text
 
 
 def test_a_configured_trial_budget_is_raised_when_a_healthy_replay_would_barely_fit():

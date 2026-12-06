@@ -92,11 +92,11 @@ def test_money_and_records_tool_names_are_classified():
 
 
 def test_tools_that_default_to_read_are_listed():
-    names = ["browser_hover", "capture_payment", "get_order", "frobnicate", "frobnicate", "sync_ledger", "sync_crm"]
-    assert defaulted_reads(names) == ["browser_hover", "frobnicate", "sync_crm", "sync_ledger"]
-    assert defaulted_reads(names, writes=["sync_crm"], reads=["frobnicate"]) == ["browser_hover", "sync_ledger"]
+    names = ["browser_hover", "capture_payment", "get_order", "frobnicate", "frobnicate", "ledger_sync", "crm_sync"]
+    assert defaulted_reads(names) == ["browser_hover", "crm_sync", "frobnicate", "ledger_sync"]
+    assert defaulted_reads(names, writes=["crm_sync"], reads=["frobnicate"]) == ["browser_hover", "ledger_sync"]
     note = defaulted_note(defaulted_reads(names))
-    assert "sync_ledger" in note and "[mcp] writes" in note and defaulted_note([]) is None
+    assert "ledger_sync" in note and "[mcp] writes" in note and defaulted_note([]) is None
 
 
 def test_the_in_process_duplicate_check_uses_the_same_heuristic():
@@ -528,3 +528,13 @@ def test_real_tool_trials_answer_unrecorded_model_requests_with_continuation(mon
     with pytest.raises(Stop):
         runner.tool_trial(runner.AgentSpec(command=["x"]), rec, "lost_response", 0, timeout_s=5, real_tools=real, continuation=continuation)
     assert seen["continuation"] is expected
+
+
+def test_name_guess_covers_common_non_money_writes_and_keeps_reads():
+    from crosstrace.mcp.ledger import guess
+    writes = ["edit_file", "open_pull_request", "reset_password", "rotate_api_key", "restart_server", "scale_deployment", "tag_release",
+              "label_issue", "unsubscribe_user", "terminate_instance", "git_reset", "git_checkout", "fork_repository", "tweet"]
+    reads = ["list_tags", "get_tag", "open_file", "list_labels", "scale_status", "sync_status", "star_count", "read_file", "list_forks",
+             "describe_instance", "import_status", "get_followers"]
+    assert [n for n in writes if guess(n) is not True] == []
+    assert [n for n in reads if guess(n) is True] == []
