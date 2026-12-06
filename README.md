@@ -66,6 +66,7 @@ reproduced with a standalone script and reported upstream. Status as of 2026-12-
 | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported; closed as not planned |
 | [LangChain](https://github.com/langchain-ai/langchain/issues/42228) | `ToolRetryMiddleware` with its defaults retried an MCP write whose reply was lost, so it ran twice | reported |
 | [Haystack](https://github.com/deepset-ai/haystack-core-integrations/issues/4400) | `MCPTool` over SSE (the older MCP transport) re-sent a write after a dropped connection, so it ran twice | reported |
+| [Langflow](https://github.com/langflow-ai/langflow/issues/16843) | the MCP stdio client re-ran a tool after the server died before replying, so a write ran twice | reported |
 
 ## What really ran, not what the model traffic says
 
