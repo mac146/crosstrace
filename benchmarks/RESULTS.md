@@ -139,3 +139,18 @@ The demo verdicts did not change: naive exit 1 (both), and `crosstrace.good.toml
 A first full run of this branch (before the extra items) had 9 failures and 6 errors, all in tests that write to `tmp_path` while the
 disk had 0 bytes free; all of them passed when rerun, and the final full run above is clean. The known flaky timing test
 `test_selective_delay_only_slows_the_listed_customers` passed in every run.
+
+
+## Held-out check of the write-name guess (2026-12-07)
+
+The verb lists in `crosstrace/mcp/ledger.py` were widened after the table above, using that table's 10 misses, so that table is no longer an
+independent test. `benchmarks/names_heldout.py` has 32 other-write names and 30 read names written after the widening and not looked at
+while doing it (the writes include names built to be hard). Names only, no config, no server hints:
+
+| tool names | count | counted correctly | wrong |
+|---|---|---|---|
+| other writes | 32 | 20 | restore_snapshot, flush_cache, reboot_machine, lock_account, ban_user, mute_channel, pin_message, clone_repository, provision_server, resize_volume, renew_certificate, acknowledge_alert |
+| reads | 30 | 29 | label_counts (counted as a write) |
+
+So the name guess is a fallback, not a detector: about 6 in 10 unseen non-money writes. The reliable routes are `[mcp] writes` in the config and the
+server's own `readOnlyHint` / `idempotentHint`. Widening the lists again from these misses would make this set contaminated too.

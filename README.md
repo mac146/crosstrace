@@ -6,6 +6,10 @@ failure it tells you what your agent did next. It runs in CI on every pull reque
 
 Your agent needs no code changes and no SDK. It runs as it is, with its real SDK and framework code paths.
 
+![CrossTrace demo: a naive agent fails 4 of 21 fault trials with exit code 1; the same recording with a fixed agent passes with exit code 0](docs/img/crosstrace-demo.gif)
+
+*Real output from [examples/broken_agents](examples/broken_agents), abridged and sped up.*
+
 > **Warning: your tools really run.** CrossTrace replays the **model**, not your code. During `record`, `test` and `check`, your agent runs
 > for real, and so does every tool it calls in its own process or over a plain API: payments, emails, database writes, file changes.
 > `test` runs your agent many times, with faults. **Use test accounts, sandboxes and throwaway data only. Never live keys or real records.**
@@ -247,10 +251,10 @@ causes no side effect. This covers only tools behind the wrapper; your other too
 - **Write counting:** every call to a tool that changes something is logged. A write that was sent more often than in the healthy run is a
   **`DUPLICATE`**, in **every** trial, not only this one. A run that recovers and prints the right answer can still have written twice, so
   recovering is not enough to pass. This counts calls sent, not changes made: in replay no real server runs. The same check catches an agent that recovers from a *model* failure by starting the task over.
-- **Which tools are writes:** your `[mcp]` lists first, then what the server says about itself (a tool it declares `readOnlyHint` is a read),
-  then a guess from the name (`send`, `submit`, `pay`, `delete`, `click`, ...; `get`, `list`, `status` are reads).
+- **Which tools are writes:** your `[mcp]` lists first, then what the server says about itself (`readOnlyHint: true` is a read; `readOnlyHint: false`
+  without `idempotentHint: true` is a write), then a guess from the name (`send`, `submit`, `pay`, `delete`, `click`, ...; `get`, `list`, `status` are reads).
   List the ones it gets wrong in `[mcp] writes` / `reads`. For browser tools, click, type, fill_form, file_upload, press_key (Enter submits a
-  form), evaluate and run_code are writes; navigate, snapshot and screenshot are reads. `select_option` and `handle_dialog` are ambiguous and
+  form), evaluate and run_code are writes; snapshot and screenshot are reads. `navigate` is marked `readOnlyHint: false` by the Playwright server, so it counts as a write too: list it under `reads` if repeating it is harmless for your agent. `select_option` and `handle_dialog` are ambiguous and
   count as reads: list them under `writes` if a choice or a confirmation can change something.
 
 ```

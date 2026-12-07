@@ -5,21 +5,29 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "crosstrace"
 version = "0.3.2"            # keep equal to crosstrace/__init__.py
-description = "Find the failures your AI agent hides: replay real runs with byte-level provider faults and get a verdict for each"
+description = "Crash test for AI agents: cut a model stream or lose a tool reply, then see if your agent runs a write twice, acts on half a tool call or hangs. Offline replay, runs in CI."
 readme = "PYPI.md"                # short, with absolute links (the repo README has relative ones that would break on PyPI)
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Mayank Kumar Singh" }]
-keywords = ["ai-agents", "testing", "fault-injection", "resilience", "llm", "mcp", "ci"]
+keywords = [
+    "ai-agents", "agent-testing", "llm", "llm-testing", "testing", "fault-injection", "chaos-engineering", "resilience", "reliability",
+    "mcp", "model-context-protocol", "tool-calling", "idempotency", "retry", "duplicate-requests", "ci", "junit",
+    "openai", "anthropic", "langchain", "langgraph", "streaming",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 # the product needs only httpx; the research prototype (agent/, collectors/, eval/ ...) runs from the repo with requirements-dev.txt
 dependencies = ["httpx>=0.27"]
@@ -34,6 +42,8 @@ Homepage = "https://crosstrace-site.vercel.app/"
 Repository = "https://github.com/mac146/crosstrace"
 Issues = "https://github.com/mac146/crosstrace/issues"
 Documentation = "https://github.com/mac146/crosstrace/blob/main/docs/cli.md"
+"Bugs found in real projects" = "https://github.com/mac146/crosstrace#bugs-found-in-real-projects"
+Benchmarks = "https://github.com/mac146/crosstrace/blob/main/benchmarks/RESULTS.md"
 
 [project.scripts]
 crosstrace = "crosstrace.cli:main"
