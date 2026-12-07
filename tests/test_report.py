@@ -104,6 +104,7 @@ def test_junit_survives_control_characters_in_the_detail():
 
 # ---- Windows asyncio noise (code review 2.7) --------------------------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform != "win32", reason="OSError.winerror exists only on Windows")
 def test_only_the_known_harmless_overlapped_error_is_dropped(monkeypatch):
     seen = []
     loop = asyncio.new_event_loop()

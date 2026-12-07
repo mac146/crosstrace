@@ -2,6 +2,8 @@
 import http.client
 import threading
 
+import pytest
+pytest.importorskip("opentelemetry.sdk")
 from eval.obi_vs_join import obi_evidence, own_connection_stats, top2
 from mockservices.api_server import make_server
 

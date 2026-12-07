@@ -166,7 +166,8 @@ def report(out):
         for arm in ARMS:
             a = aggregate_multi(res["mixed"][arm])
             fa, n = res["healthy"][arm]
-            print(f"{arm:<10}{pct(a['all_in_topk'], a['all_in_topk_ci']):<30}{f'{res['runs_all_right'][arm]}/{res['runs']}':<32}"
+            right = f"{res['runs_all_right'][arm]}/{res['runs']}"
+            print(f"{arm:<10}{pct(a['all_in_topk'], a['all_in_topk_ci']):<30}{right:<32}"
                   f"{f'{fa}/{n}':<22}")
     print("\nAgents of one run share a server and a window, so agent-runs are not independent: the intervals are optimistic,"
           " the per-run column is the safer count.")

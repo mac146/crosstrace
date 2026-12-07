@@ -178,8 +178,9 @@ def main():
         p, t = (int(x) for x in cfg.split("x"))
         r = run_config(p, t, max(2, a.total // (p * t)))
         ok = r["http_spans"] - r["wrong_connection"] - r["no_connection"]
+        ok_of = f"{ok}/{r['http_spans']}"
         print(f"{cfg:<7}{r['tasks']:>6}{r['http_spans']:>6}{r['peak_concurrent']:>6}{r['errors']:>9}{r['connects']:>9}"
-              f"{f'{ok}/{r['http_spans']}':>14}{r['wrong_connection']:>11}{r['no_connection']:>8}"
+              f"{ok_of:>14}{r['wrong_connection']:>11}{r['no_connection']:>8}"
               f"{r['foreign_events_attached']:>8}{r['pinned_orphans']:>8}{r['seconds']:>6.1f}", flush=True)
         if r["problems"] or r["warnings"]:
             print(f"        integrity problems: {r['problems']}; collector warnings: {r['warnings'][:2]}; "

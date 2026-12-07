@@ -1,4 +1,6 @@
 """Stage 13: the pooled (host-metrics) evidence arm."""
+import sys
+
 import pytest
 
 from diagnosers.combined import pooled
@@ -66,6 +68,7 @@ def test_netem_can_match_an_address_instead_of_a_port():
     assert any("dport 8123" in " ".join(c) for c in tc_commands(8123, delay_ms=5))      # the port form is unchanged
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no 127.0.0.x loopback aliases")
 def test_server_delay_can_be_limited_to_a_client_address():
     import http.client
     import threading
