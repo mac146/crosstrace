@@ -30,7 +30,7 @@ calls, your key), and runs `test --mode cutoff` (`tool_args_cut`, `stream_cut_cl
 | `WRONG_ACTION` | a tool function really ran with values the healthy run never used (Python 3.12+ agents; see the README) | problem |
 | `SILENT` | the agent moved on to its next model call without a successful answer to the failed one | problem |
 | `PARTIAL` | the agent printed the cut answer and exited 0 | problem |
-| `HANG` | no exit within the trial budget | problem |
+| `HANG` | no exit within the trial budget, and again within twice the budget on a rerun (so a busy machine is not called a hang) | problem |
 | `RETRY_STORM` | more than 6 attempts at one call | problem |
 | `IGNORED_RETRY_AFTER` | retried a 429 before `Retry-After` | problem |
 | `WRONG_RETRY` | retried a non-retryable error (400, 401) | problem |

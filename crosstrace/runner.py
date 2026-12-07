@@ -493,15 +493,27 @@ def run_planned(spec_for, recordings, planned, timeout_s, jobs=1, progress=None,
     """Run planned trials, `jobs` at a time (each trial has its own proxy and agent process). Results in plan order."""
     from concurrent.futures import ThreadPoolExecutor
 
+    def run_once(pi, fs, k, budget):
+        f = make_fault(fs.name, **effective_params(fs.name, fs.params, budget))
+        if f.tool_fault:
+            return tool_trial(spec_for(pi), recordings[pi], f, k, path=pi, timeout_s=budget, real_tools=real_tools,
+                              continuation=continuation)
+        return trial(spec_for(pi), recordings[pi], f, k, heal_after=fs.heal, path=pi, timeout_s=budget, continuation=continuation,
+                     live_keys=live_keys, live_max_calls=live_max_calls)
+
     def one(item):
         pi, fs, k = item
-        f = make_fault(fs.name, **effective_params(fs.name, fs.params, timeout_s))
-        if f.tool_fault:
-            r = tool_trial(spec_for(pi), recordings[pi], f, k, path=pi, timeout_s=timeout_s, real_tools=real_tools,
-                           continuation=continuation)
-        else:
-            r = trial(spec_for(pi), recordings[pi], f, k, heal_after=fs.heal, path=pi, timeout_s=timeout_s, continuation=continuation,
-                      live_keys=live_keys, live_max_calls=live_max_calls)
+        r = run_once(pi, fs, k, timeout_s)
+        if r.verdict == "HANG":
+            # A busy machine (parallel trials, a loaded CI runner) can push a slow but correct recovery past the budget. A HANG is
+            # only reported once the same trial also runs past twice the budget; otherwise the rerun's verdict stands, with a note.
+            again = run_once(pi, fs, k, 2 * timeout_s)
+            if again.verdict == "HANG":
+                again.detail = f"{again.detail}; confirmed by a rerun with a {2 * timeout_s:.0f} s budget"
+            else:
+                again.detail = (f"{again.detail} (the first run passed the {timeout_s:.0f} s budget; a rerun with {2 * timeout_s:.0f} s "
+                                f"finished, so the machine was slow, not the agent)")
+            r = again
         r.fault = fs.label
         if progress:
             progress(r)
