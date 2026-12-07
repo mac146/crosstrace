@@ -203,6 +203,7 @@ masked by default. An unstable recording is a setup error (exit 3), never a pass
 | 1 | problems found |
 | 2 | usage or config error |
 | 3 | setup problem: no recordings, unstable replay, the agent failed its healthy run, nothing was tested (no fault applied, or no trial could be judged), or more than 20% of the trials were `REPLAY_UNSTABLE`/`NOT_REACHED` with no failing trial |
+| 4 | internal error in CrossTrace (never reported as a problem with your agent) |
 
 The report prints how many trials ran and how many were judged either way (`21 trial(s): 21 judged`).
 
@@ -213,7 +214,6 @@ the rerun command; a trial to review passes with its detail in `<system-out>`; a
 
 `crosstrace record --clean` records into a new folder next to the recordings and replaces them only when every run succeeded. If a run
 fails, the existing recordings are kept and the new ones (if any) are left in that folder.
-| 4 | internal error in CrossTrace (never reported as a problem with your agent) |
 
 ## Configuration (`crosstrace.toml`)
 
@@ -239,9 +239,11 @@ CI can replay without keys. Review them, and mask anything sensitive.
 See [`action.yml`](../action.yml) and [`examples/github/crosstrace.yml`](../examples/github/crosstrace.yml): `pr` mode on pull requests,
 `nightly` on a schedule. The Markdown report goes to the job summary.
 
-## Limits (v0.1)
+## Limits
 
-- Model calls only (OpenAI chat completions and Responses, Anthropic Messages). Tool calls: MCP servers over stdio (see "MCP tool calls" below); other tool kinds are not tested.
+- Model calls: OpenAI chat completions and Responses, Anthropic Messages. Tool calls: MCP servers (stdio and streamable HTTP) behind `crosstrace mcp-wrap`, and plain HTTP APIs behind `crosstrace api-proxy`. Other tool kinds are not tested.
 - Plain HTTP/1.1 between your agent and the local proxy; connection findings carry that protocol.
 - Agents that make model calls concurrently are matched correctly, but the verdict assumes the faulted call's result is needed before
   the next call.
+- Whether a tool is a write is decided from the config, then server hints, then the tool name (a guess; see `benchmarks/RESULTS.md`). List the rest under `[mcp] writes`.
+- Replay answers tools from the recording unless `--real-tools` is set; an approval-gated tool that is resent can show as `DUPLICATE` in replay while the real server runs nothing. Check the real data before quoting such a verdict.
