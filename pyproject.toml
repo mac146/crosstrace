@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crosstrace"
-version = "0.3.2"            # keep equal to crosstrace/__init__.py
+version = "0.3.3"            # keep equal to crosstrace/__init__.py
 description = "Crash test for AI agents: cut a model stream or lose a tool reply, then see if your agent runs a write twice, acts on half a tool call or hangs. Offline replay, runs in CI."
 readme = "PYPI.md"                # short, with absolute links (the repo README has relative ones that would break on PyPI)
 requires-python = ">=3.11"

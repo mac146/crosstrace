@@ -63,7 +63,7 @@ One question, one command: does your agent do the wrong thing when a reply is cu
 crosstrace check -- python agent.py "{input}"
 ```
 
-A GitHub Action is included (`uses: mac146/crosstrace@v0.3.2`).
+A GitHub Action is included (`uses: mac146/crosstrace@v0.3.3`).
 
 ## Tool calls and APIs: a write that ran but whose reply was lost
 
