@@ -59,7 +59,7 @@ response politely. The same behaviour shows up across SDKs: [what the OpenAI, An
 ## Bugs found in real projects
 
 The same two failures, a reply cut mid tool call and a write whose reply is lost, tried against open-source projects. Each was
-reproduced with a standalone script and reported upstream. Status as of 2026-12-06.
+reproduced with a standalone script and reported upstream. Status as of 2026-12-08.
 
 | Project | What happened | Status |
 |---|---|---|
@@ -69,10 +69,14 @@ reproduced with a standalone script and reported upstream. Status as of 2026-12-
 | [DeerFlow](https://github.com/bytedance/deer-flow/issues/8900) | a stream that ended early made `write_file` overwrite a file with partial content | **fixed**, [our PR merged](https://github.com/bytedance/deer-flow/pull/8934) |
 | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported; closed as not planned |
 | [LangChain](https://github.com/langchain-ai/langchain/issues/42228) | `ToolRetryMiddleware` with its defaults retried an MCP write whose reply was lost, so it ran twice | reported |
-| [Haystack](https://github.com/deepset-ai/haystack-core-integrations/issues/4400) | `MCPTool` over SSE (the older MCP transport) re-sent a write after a dropped connection, so it ran twice | reported |
+| [Haystack](https://github.com/deepset-ai/haystack-core-integrations/issues/4400) | `MCPTool` over SSE (the older MCP transport) re-sent a write after a dropped connection, so it ran twice | [our PR](https://github.com/deepset-ai/haystack-core-integrations/pull/4415) in review; on its current code the write also ran twice over streamable HTTP |
 | [Langflow](https://github.com/langflow-ai/langflow/issues/16843) | the MCP stdio client re-ran a tool after the server died before replying, so a write ran twice | reported |
 | [Aden Hive](https://github.com/aden-hive/hive/issues/7563) | an MCP stdio call that outlived the timeout was re-sent after reconnect, so a write ran twice | reported |
 | [LlamaIndex](https://github.com/run-llama/llama_index/issues/24736) | `FunctionAgent` ran a tool from a stream cut mid-arguments, with the unfinished arguments dropped (a delete ran with its default `*`) | reported |
+| [LobeHub](https://github.com/lobehub/lobehub/issues/24584) | an MCP tool call whose arguments were cut off still ran, with no arguments | **fixed** by the LobeHub team ([PR](https://github.com/lobehub/lobehub/pull/24630)) |
+| [Activepieces](https://github.com/activepieces/activepieces/issues/18142) | the agent ran a send-email call cut off by the output limit after "repairing" it, so it sent "$4" instead of "$40." | reported |
+| [Hi.Events](https://github.com/HiEventsDev/Hi.Events/issues/1551) | the MCP `add_attendee` tool, re-sent after a lost reply, made a second order and took the next guest's place | reported |
+| [NVIDIA NeMo Agent Toolkit](https://github.com/NVIDIA/NeMo-Agent-Toolkit/issues/2698) | the MCP client re-sent a write after a lost reply, so it ran twice | closed as not planned (the toolkit is being retired) |
 
 ## What really ran, not what the model traffic says
 
