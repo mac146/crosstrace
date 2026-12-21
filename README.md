@@ -1,8 +1,12 @@
 # CrossTrace
 
-**A crash test for AI agents.** CrossTrace records real runs of your agent, replays them with no API cost, and breaks one model call at a
-time the way providers and networks really break: a stream cut short, a stalled connection, a reset, a 429, an overloaded API. For every
-failure it tells you what your agent did next. It runs in CI on every pull request.
+**A crash test for AI agents.** When a model reply or a tool call breaks halfway, does your agent charge a customer twice, overwrite a
+file with half its content, or send a cut-off email? CrossTrace records real runs of your agent, replays them with no API cost, and
+breaks one call at a time the way providers and networks really break: a stream cut short, a stalled connection, a reset, a 429, an
+overloaded API. For every failure it tells you what your agent did next. It runs in CI on every pull request.
+
+It has found bugs like these in real open-source projects and [reported them](#bugs-found-in-real-projects). Fixes from those reports are
+merged in the Vercel AI SDK, CowAgent, DeerFlow, LobeHub and Lago's Rust client.
 
 Your agent needs no code changes and no SDK. It runs as it is, with its real SDK and framework code paths.
 
@@ -59,13 +63,13 @@ response politely. The same behaviour shows up across SDKs: [what the OpenAI, An
 ## Bugs found in real projects
 
 The same two failures, a reply cut mid tool call and a write whose reply is lost, tried against open-source projects. Each was
-reproduced with a standalone script and reported upstream. Status as of 2026-12-08.
+reproduced with a standalone script and reported upstream. Status as of 2026-12-21.
 
 | Project | What happened | Status |
 |---|---|---|
-| [CowAgent](https://github.com/zhayujie/CowAgent/issues/4198) | a cut-off `write` call was repaired and overwrote a file with partial content | **fixed**, [our PR merged](https://github.com/zhayujie/CowAgent/pull/4212) |
+| [CowAgent](https://github.com/zhayujie/CowAgent/issues/4198) | a cut-off `write` call was repaired and overwrote a file with partial content | **fixed**, [our PR merged](https://github.com/zhayujie/CowAgent/pull/4212) and credited in the 2.3.1 release |
 | [OpenAI Agents SDK](https://github.com/openai/openai-agents-python/issues/6366) | with `max_retry_attempts` set, an MCP write whose reply was lost ran twice | [docs changed](https://github.com/openai/openai-agents-python/pull/6404) by OpenAI, crediting the report; issue closed, retry behaviour unchanged |
-| [Vercel AI SDK](https://github.com/vercel/ai/issues/25765) | with `maxRetries` set, an MCP write was sent again after a 5xx and ran twice | [our PR](https://github.com/vercel/ai/pull/25824) in review |
+| [Vercel AI SDK](https://github.com/vercel/ai/issues/25765) | with `maxRetries` set, an MCP write was sent again after a 5xx and ran twice | **fixed**, merged by the Vercel team in [#26533](https://github.com/vercel/ai/pull/26533), crediting our PR |
 | [DeerFlow](https://github.com/bytedance/deer-flow/issues/8900) | a stream that ended early made `write_file` overwrite a file with partial content | **fixed**, [our PR merged](https://github.com/bytedance/deer-flow/pull/8934) |
 | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported; closed as not planned |
 | [LangChain](https://github.com/langchain-ai/langchain/issues/42228) | `ToolRetryMiddleware` with its defaults retried an MCP write whose reply was lost, so it ran twice | reported |
@@ -75,6 +79,7 @@ reproduced with a standalone script and reported upstream. Status as of 2026-12-
 | [LlamaIndex](https://github.com/run-llama/llama_index/issues/24736) | `FunctionAgent` ran a tool from a stream cut mid-arguments, with the unfinished arguments dropped (a delete ran with its default `*`) | reported |
 | [LobeHub](https://github.com/lobehub/lobehub/issues/24584) | an MCP tool call whose arguments were cut off still ran, with no arguments | **fixed** by the LobeHub team ([PR](https://github.com/lobehub/lobehub/pull/24630)) |
 | [Activepieces](https://github.com/activepieces/activepieces/issues/18142) | the agent ran a send-email call cut off by the output limit after "repairing" it, so it sent "$4" instead of "$40." | reported |
+| [Lago](https://github.com/getlago/lago-agent-toolkit/issues/77) | the Rust API client re-sent a POST after a connection error even with retries off, and the MCP `create_invoice` and `create_payment` tools can run twice after a re-sent call | client **fixed**, [our PR merged](https://github.com/getlago/lago-rust-client/pull/75); the MCP tools issue is open |
 | [Hi.Events](https://github.com/HiEventsDev/Hi.Events/issues/1551) | the MCP `add_attendee` tool, re-sent after a lost reply, made a second order and took the next guest's place | reported |
 | [NVIDIA NeMo Agent Toolkit](https://github.com/NVIDIA/NeMo-Agent-Toolkit/issues/2698) | the MCP client re-sent a write after a lost reply, so it ran twice | closed as not planned (the toolkit is being retired) |
 
