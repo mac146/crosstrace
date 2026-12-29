@@ -6,7 +6,7 @@ breaks one call at a time the way providers and networks really break: a stream 
 overloaded API. For every failure it tells you what your agent did next. It runs in CI on every pull request.
 
 It has found bugs like these in real open-source projects and [reported them](#bugs-found-in-real-projects). Fixes from those reports are
-merged in the Vercel AI SDK, CowAgent, DeerFlow, LobeHub and Lago's Rust client.
+merged in the Vercel AI SDK, CowAgent, DeerFlow, LobeHub, Langflow and Lago's Rust client.
 
 Your agent needs no code changes and no SDK. It runs as it is, with its real SDK and framework code paths.
 
@@ -63,7 +63,7 @@ response politely. The same behaviour shows up across SDKs: [what the OpenAI, An
 ## Bugs found in real projects
 
 The same two failures, a reply cut mid tool call and a write whose reply is lost, tried against open-source projects. Each was
-reproduced with a standalone script and reported upstream. Status as of 2026-12-21.
+reproduced with a standalone script and reported upstream. Status as of 2026-12-29.
 
 | Project | What happened | Status |
 |---|---|---|
@@ -74,8 +74,8 @@ reproduced with a standalone script and reported upstream. Status as of 2026-12-
 | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm/issues/7425) | a cut-off reply made the file-writing tool overwrite a file with partial content | reported; closed as not planned |
 | [LangChain](https://github.com/langchain-ai/langchain/issues/42228) | `ToolRetryMiddleware` with its defaults retried an MCP write whose reply was lost, so it ran twice | reported |
 | [Haystack](https://github.com/deepset-ai/haystack-core-integrations/issues/4400) | `MCPTool` over SSE (the older MCP transport) re-sent a write after a dropped connection, so it ran twice | [our PR](https://github.com/deepset-ai/haystack-core-integrations/pull/4415) in review; on its current code the write also ran twice over streamable HTTP |
-| [Langflow](https://github.com/langflow-ai/langflow/issues/16843) | the MCP stdio client re-ran a tool after the server died before replying, so a write ran twice | reported |
-| [Aden Hive](https://github.com/aden-hive/hive/issues/7563) | an MCP stdio call that outlived the timeout was re-sent after reconnect, so a write ran twice | reported |
+| [Langflow](https://github.com/langflow-ai/langflow/issues/16843) | the MCP stdio client re-ran a tool after the server died before replying, so a write ran twice | **fixed**, merged by the Langflow team in [#17260](https://github.com/langflow-ai/langflow/pull/17260) |
+| [Aden Hive](https://github.com/aden-hive/hive/issues/7563) | an MCP stdio call that outlived the timeout was re-sent after reconnect, so a write ran twice | **fixed**, merged by the Langflow team in [#17260](https://github.com/langflow-ai/langflow/pull/17260) |
 | [LlamaIndex](https://github.com/run-llama/llama_index/issues/24736) | `FunctionAgent` ran a tool from a stream cut mid-arguments, with the unfinished arguments dropped (a delete ran with its default `*`) | reported |
 | [LobeHub](https://github.com/lobehub/lobehub/issues/24584) | an MCP tool call whose arguments were cut off still ran, with no arguments | **fixed** by the LobeHub team ([PR](https://github.com/lobehub/lobehub/pull/24630)) |
 | [Activepieces](https://github.com/activepieces/activepieces/issues/18142) | the agent ran a send-email call cut off by the output limit after "repairing" it, so it sent "$4" instead of "$40." | reported |
