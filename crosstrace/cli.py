@@ -5,6 +5,7 @@
   crosstrace test      replay with faults, no API cost; report and exit code for CI
   crosstrace report    show the last report again
   crosstrace faults    list the faults
+  crosstrace mcp-check read an MCP server's tool list: which tools may a client resend? (calls no tool)
 
 Exit codes: 0 no problems · 1 problems found · 2 usage or config error · 3 setup problem (no recordings, unstable replay, agent failed) · 4 internal error
 """
@@ -421,6 +422,13 @@ def build_parser():
     p.add_argument("--name", help="name this server when the agent uses several (the same name is used for record and replay)")
     p.add_argument("server", nargs=argparse.REMAINDER, help="-- <the server's usual command and arguments>")
     p.set_defaults(fn=cmd_mcp_wrap)
+    p = sub.add_parser("mcp-check", help="read an MCP server's tool list and say which tools a client may safely resend (calls no tool)")
+    p.add_argument("--json", action="store_true", help="print JSON instead of text")
+    p.add_argument("--md", help="append a Markdown summary here (e.g. $GITHUB_STEP_SUMMARY)")
+    p.add_argument("--strict", action="store_true", help="exit 1 if a write has no key or a read-only mark looks wrong (default: always exit 0)")
+    p.add_argument("--timeout", type=float, default=30, help="seconds to wait for the server (default 30)")
+    p.add_argument("server", nargs=argparse.REMAINDER, help="-- <the server's usual command and arguments>")
+    p.set_defaults(fn=cmd_mcp_check)
     p = sub.add_parser("api-proxy", help="put CrossTrace in front of a plain HTTP API and lose the reply to one write", add_help=False)
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=lambda a: __import__("crosstrace.apiproxy", fromlist=["x"]).main_proxy(a.args))
@@ -428,6 +436,15 @@ def build_parser():
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=lambda a: __import__("crosstrace.apiproxy", fromlist=["x"]).main_report(a.args))
     return ap
+
+
+def cmd_mcp_check(a):
+    from crosstrace.mcp import check
+    command = a.server[1:] if a.server[:1] == ["--"] else a.server
+    if not command:
+        err("give the server command after --, e.g. crosstrace mcp-check -- python server.py")
+        return EXIT_USAGE
+    return check.main(command, as_json=a.json, md=a.md, strict=a.strict, timeout=a.timeout)
 
 
 def cmd_mcp_wrap(a):
