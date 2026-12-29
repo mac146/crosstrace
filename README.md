@@ -245,6 +245,19 @@ try it on yours, an issue with what it found (or got wrong) is the most useful t
 - The healthy run must be repeatable enough to replay. Random values in prompts need a mask; heavy run-to-run variation in what your
   agent does needs several recorded runs.
 
+## Check an MCP server in one command (unreleased: install from GitHub)
+
+```
+pip install "crosstrace[mcp] @ git+https://github.com/mac146/crosstrace"
+crosstrace mcp-check -- python server.py
+```
+
+It starts the server, reads its tool list, and stops: **no tool is ever called**, so nothing is written. For each tool it says whether a client may
+safely resend it after a lost reply (the tool is marked `readOnlyHint` or `idempotentHint`), is a write with an idempotency-key parameter, is a write
+a client must not resend, or has a read-only mark that looks wrong for its name. This reads what the server says about itself plus a guess from the
+tool's name; it does not measure what a tool does (that is the `lost_response` test below). Local stdio servers only for now; `--json`, `--md` and
+`--strict` (exit 1 on a write without a key or a suspicious mark) are available.
+
 ## Tool calls (MCP): a tool that ran but whose reply was lost
 
 A model call that fails is annoying. A tool call that **succeeded but whose response was lost** can do damage: the email was sent, the
