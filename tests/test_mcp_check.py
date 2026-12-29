@@ -75,3 +75,33 @@ def test_end_to_end_on_the_example_server_lists_tools_and_calls_none(tmp_path, m
     assert code == 0 and by_name == {"refund": check.WRITE, "refund_status": check.UNMARKED_READ}
     assert not ledger.exists()                                          # the refund tool was never called
     assert check.main([sys.executable, SERVER], strict=True, out=io.StringIO()) == 1
+
+
+def test_end_to_end_over_streamable_http(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import socket
+    import subprocess
+    import time
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+    ledger = tmp_path / "refunds.jsonl"
+    proc = subprocess.Popen([sys.executable, SERVER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env={**os.environ, "REFUND_LEDGER": str(ledger), "REFUND_HTTP_PORT": str(port)})
+    try:
+        out, code = io.StringIO(), None
+        for _ in range(30):                                            # the server needs a moment to start listening
+            time.sleep(0.5)
+            code = check.main(None, as_json=True, out=out, url=f"http://127.0.0.1:{port}/mcp", timeout=5)
+            if code == 0:
+                break
+        data = json.loads(out.getvalue())
+        assert code == 0 and {f["name"] for f in data["tools"]} == {"refund", "refund_status"} and not ledger.exists()
+    finally:
+        proc.kill()
+
+
+def test_cli_wants_a_command_or_a_url_not_both_or_neither(capsys):
+    from crosstrace import cli
+    assert cli.main(["mcp-check"]) == cli.EXIT_USAGE
+    assert cli.main(["mcp-check", "--url", "http://x/mcp", "--", "python", "server.py"]) == cli.EXIT_USAGE

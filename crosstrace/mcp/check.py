@@ -67,24 +67,32 @@ def lint(tools):
             "without_annotations": sum(not f["has_annotations"] for f in findings)}
 
 
-async def _list_tools(command, env=None, timeout=30, errlog=None):
-    from mcp import ClientSession, StdioServerParameters
+async def _collect(session, timeout):
+    await asyncio.wait_for(session.initialize(), timeout)
+    tools, cursor = [], None
+    while True:
+        listing = await asyncio.wait_for(session.list_tools(cursor=cursor) if cursor else session.list_tools(), timeout)
+        tools += [t.model_dump(by_alias=True, mode="json") for t in listing.tools]
+        cursor = getattr(listing, "next_cursor", None) or getattr(listing, "nextCursor", None)
+        if not cursor:
+            return tools
+
+
+async def _list_tools(command, env=None, timeout=30, errlog=None, url=None):
+    from mcp import ClientSession
+    if url:
+        from mcp.client.streamable_http import streamable_http_client
+        async with streamable_http_client(url) as streams, ClientSession(streams[0], streams[1]) as session:
+            return await _collect(session, timeout)
+    from mcp import StdioServerParameters
     from mcp.client.stdio import stdio_client
     params = StdioServerParameters(command=command[0], args=list(command[1:]), env=env)
-    tools, cursor = [], None
-    async with stdio_client(params, errlog=errlog or sys.stderr) as (read, write):
-        async with ClientSession(read, write) as session:
-            await asyncio.wait_for(session.initialize(), timeout)
-            while True:
-                listing = await asyncio.wait_for(session.list_tools(cursor=cursor) if cursor else session.list_tools(), timeout)
-                tools += [t.model_dump(by_alias=True, mode="json") for t in listing.tools]
-                cursor = getattr(listing, "next_cursor", None) or getattr(listing, "nextCursor", None)
-                if not cursor:
-                    return tools
+    async with stdio_client(params, errlog=errlog or sys.stderr) as (read, write), ClientSession(read, write) as session:
+        return await _collect(session, timeout)
 
 
-def fetch_tools(command, env=None, timeout=30, errlog=None):
-    return asyncio.run(_list_tools(command, env, timeout, errlog))
+def fetch_tools(command, env=None, timeout=30, errlog=None, url=None):
+    return asyncio.run(_list_tools(command, env, timeout, errlog, url))
 
 
 def to_text(result, command):
@@ -114,12 +122,13 @@ def to_markdown(result, command):
             f"| tool | finding |\n|---|---|\n{rows}\n\nThis reads what the server says about itself; it does not test what it does.\n")
 
 
-def main(command, as_json=False, md=None, strict=False, timeout=30, out=None):
+def main(command, as_json=False, md=None, strict=False, timeout=30, out=None, url=None):
     out = out or sys.stdout
+    command = [url] if url else command          # what is shown in the report: the address of a remote server, or the command of a local one
     import tempfile
     errlog = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")     # the server's stderr: kept for the error message, not printed
     try:
-        tools = fetch_tools(command, timeout=timeout, errlog=errlog)
+        tools = fetch_tools(None if url else command, timeout=timeout, errlog=errlog, url=url)
     except ImportError:
         print("crosstrace: mcp-check needs the MCP client: pip install mcp", file=sys.stderr)
         return 3

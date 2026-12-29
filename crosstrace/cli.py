@@ -427,6 +427,7 @@ def build_parser():
     p.add_argument("--md", help="append a Markdown summary here (e.g. $GITHUB_STEP_SUMMARY)")
     p.add_argument("--strict", action="store_true", help="exit 1 if a write has no key or a read-only mark looks wrong (default: always exit 0)")
     p.add_argument("--timeout", type=float, default=30, help="seconds to wait for the server (default 30)")
+    p.add_argument("--url", help="a remote server over streamable HTTP, e.g. http://127.0.0.1:8000/mcp (no sign-in support yet)")
     p.add_argument("server", nargs=argparse.REMAINDER, help="-- <the server's usual command and arguments>")
     p.set_defaults(fn=cmd_mcp_check)
     p = sub.add_parser("api-proxy", help="put CrossTrace in front of a plain HTTP API and lose the reply to one write", add_help=False)
@@ -441,10 +442,13 @@ def build_parser():
 def cmd_mcp_check(a):
     from crosstrace.mcp import check
     command = a.server[1:] if a.server[:1] == ["--"] else a.server
-    if not command:
-        err("give the server command after --, e.g. crosstrace mcp-check -- python server.py")
+    if not command and not a.url:
+        err("give the server command after --, e.g. crosstrace mcp-check -- python server.py, or --url for a remote server")
         return EXIT_USAGE
-    return check.main(command, as_json=a.json, md=a.md, strict=a.strict, timeout=a.timeout)
+    if command and a.url:
+        err("give either a server command or --url, not both")
+        return EXIT_USAGE
+    return check.main(command, as_json=a.json, md=a.md, strict=a.strict, timeout=a.timeout, url=a.url)
 
 
 def cmd_mcp_wrap(a):
