@@ -63,7 +63,11 @@ One question, one command: does your agent do the wrong thing when a reply is cu
 crosstrace check -- python agent.py "{input}"
 ```
 
-A GitHub Action is included (`uses: mac146/crosstrace@v0.3.3`).
+A GitHub Action is included (`uses: mac146/crosstrace@v0.3.4`).
+
+## Check an MCP server in one command
+
+`crosstrace mcp-check -- <server command>` (or `--url` for a remote server) starts the server, reads its tool list, and stops: no tool is called, so nothing is written. It says which tools a client may safely resend after a lost reply, and which are writes. It reads what the server says about itself (`readOnlyHint`, `idempotentHint`) plus a guess from the tool's name; it does not measure what a tool does. Needs `pip install "crosstrace[mcp]"`.
 
 ## Tool calls and APIs: a write that ran but whose reply was lost
 

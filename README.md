@@ -181,7 +181,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mac146/crosstrace@v0.3.3   # a release tag (or pin a commit SHA)
+      - uses: mac146/crosstrace@v0.3.4   # a release tag (or pin a commit SHA)
         with:
           install: pip install -r requirements.txt
 ```
@@ -245,10 +245,10 @@ try it on yours, an issue with what it found (or got wrong) is the most useful t
 - The healthy run must be repeatable enough to replay. Random values in prompts need a mask; heavy run-to-run variation in what your
   agent does needs several recorded runs.
 
-## Check an MCP server in one command (unreleased: install from GitHub)
+## Check an MCP server in one command
 
 ```
-pip install "crosstrace[mcp] @ git+https://github.com/mac146/crosstrace"
+pip install "crosstrace[mcp]"
 crosstrace mcp-check -- python server.py
 ```
 
