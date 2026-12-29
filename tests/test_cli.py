@@ -449,3 +449,11 @@ def test_the_record_banner_mentions_api_keys_only_for_a_remote_upstream(tmp_path
     code, out, e = run(capsys, "record")
     banner = out.splitlines()[0]
     assert ("this uses your API keys" in banner) is spends and ("no API key is spent" in banner) is not spends and upstream in banner
+
+
+def test_duplicate_advice_names_the_annotation_rule():
+    """A DUPLICATE tells both the client author and the server author what to change, naming the MCP annotations."""
+    from crosstrace.fixes import advice
+    text = " ".join(advice("DUPLICATE", "lost_response"))
+    assert "readOnlyHint" in text and "idempotentHint" in text and "may or may not have run" in text
+    assert "idempotency key" in text

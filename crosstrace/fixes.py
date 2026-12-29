@@ -113,9 +113,14 @@ def advice(verdict, fault, requests=None, sdk=None):
                 "server honours"]
     if verdict == "DUPLICATE":
         return ["do not blindly retry a tool that changes something: when its response is lost you cannot know whether it ran",
+                "if you write the client or agent: after a tool call was sent and its outcome is unknown (connection lost, reply cut), resend it "
+                "only when the tool is marked `readOnlyHint` or `idempotentHint` in its MCP annotations; for any other tool raise an error that "
+                "says the call may or may not have run (the rule the Vercel AI SDK and Langflow adopted after similar reports). "
+                "Retrying the connect, initialize and list steps is still fine",
+                "if you write the tool or server: mark read-only tools `readOnlyHint: true` and tools that are safe to repeat `idempotentHint: true`; "
+                "leave write tools unmarked, and accept an idempotency key (a request id the tool remembers) so a repeat is ignored",
                 "before retrying, check the state with a read tool (an order status, a sent-mail list, the page after a submit); retry only "
                 "if the change did not happen",
-                "give each write an idempotency key (a request id the tool remembers) so a repeat is ignored, and pass the same key on a retry",
                 "if you cannot check, stop with a clear error and say that the outcome is unknown"]
     if verdict == "RETRY_STORM":
         return ["cap retries (3-5) with exponential backoff and jitter; on a persistent outage, stop and surface the error",
