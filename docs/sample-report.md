@@ -9,7 +9,7 @@ How to read it:
   half-received answer instead of retrying (`SILENT`, `PARTIAL`), and when the reply stalled it waited past the 42 s budget (`HANG`).
 - **Green rows (✅)** are faults the agent handled: it retried, or stopped with a clear error.
 - **Grey rows (➖)** did not apply to this agent. This example has no MCP tools, so the duplicate-write test (`lost_response`) did not run. For an
-  agent with MCP tools you would see a `DUPLICATE` row there, with the fix advice for it.
+  agent with MCP tools you would see a `DUPLICATE` row there, with the fix advice for it. See the [duplicate-write sample](sample-report-mcp.md).
 - **How to fix** lists what to change, for the SDK it detected.
 
 What this report cannot tell you: the faults are synthetic, and a verdict says how the agent reacted, not how often your network breaks this way.

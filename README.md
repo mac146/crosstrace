@@ -16,7 +16,7 @@ Your agent needs no code changes and no SDK. It runs as it is, with its real SDK
 
 > **Warning: your tools really run.** CrossTrace replays the **model**, not your code. During `record`, `test` and `check`, your agent runs
 > for real, and so does every tool it calls in its own process or over a plain API: payments, emails, database writes, file changes.
-> `test` runs your agent many times, with faults. **Use test accounts, sandboxes and throwaway data only. Never live keys or real records.** See [what is safe to run](docs/safety.md). Want to see a full report first? Here is a [sample report](docs/sample-report.md).
+> `test` runs your agent many times, with faults. **Use test accounts, sandboxes and throwaway data only. Never live keys or real records.** See [what is safe to run](docs/safety.md). Want to see a full report first? Here is a [sample report](docs/sample-report.md), and one where [a refund ran twice](docs/sample-report-mcp.md).
 > The one exception is tools behind the [MCP wrapper](#tool-calls-mcp-a-tool-that-ran-but-whose-reply-was-lost): in `test`, those are
 > answered from the recording unless you turn on real tools. In `record` they run for real too.
 
